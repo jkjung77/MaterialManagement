@@ -72,7 +72,7 @@ class SyncCoordinator(
         settings.setTokens(data.accessToken, data.refreshToken)
         settings.setStaffName(data.userName.ifBlank { settings.staffName.first() })
         val role = runCatching { UserRole.valueOf(data.role) }.getOrDefault(UserRole.STAFF)
-        settings.setAccess(role, data.canEditMasters, data.managerPasswordSet)
+        settings.setAccess(role, data.canEditMasters, data.canRecord, data.managerPasswordSet)
     }
 
     suspend fun setManagerPassword(current: String, next: String, confirm: String): String? {
@@ -105,9 +105,9 @@ class SyncCoordinator(
         }
     }
 
-    suspend fun setUserPermission(userId: Long, canEditMasters: Boolean): String? {
+    suspend fun setUserPermission(userId: Long, canEditMasters: Boolean? = null, canRecord: Boolean? = null): String? {
         val token = requireToken() ?: return "서버에 연결되어 있지 않습니다"
-        return when (val result = api.setUserPermission(token, userId, canEditMasters)) {
+        return when (val result = api.setUserPermission(token, userId, canEditMasters, canRecord)) {
             is ApiResult.Ok -> null
             is ApiResult.Err -> if (result.code == "NETWORK") "서버에 연결할 수 없습니다" else result.message
         }
@@ -175,15 +175,36 @@ class SyncCoordinator(
 
     suspend fun syncNow(month: YearMonthKey, role: UserRole): String = syncLock.withLock { syncNowLocked(month, role) }
 
-    private suspend fun syncNowLocked(month: YearMonthKey, role: UserRole): String {
-        var token = requireToken() ?: return "서버에 연결되어 있지 않습니다. 공장에 다시 입장하세요"
-        token = refreshIfNeeded(token)
+    /**
+     * 저장 직후에는 방금 넣은 입고·생산만 보낸다. 서버 자료를 통째로 다시 받으면
+     * 입력이 쌓일수록 저장이 느려지므로, 다른 폰 입력은 앱을 열 때나 「서버와 맞추기」에서 받는다.
+     * 마감·재고조사가 대기 중이면 전체 맞추기로 넘긴다.
+     */
+    suspend fun pushNow(month: YearMonthKey, role: UserRole): String = syncLock.withLock {
+        val waiting = settings.pendingItems()
+        val quick = (0 until waiting.length()).all { waiting.optJSONObject(it)?.optString("kind") in QUICK_KINDS }
+        if (!quick) return@withLock syncNowLocked(month, role)
+        val token = refreshIfNeeded(
+            requireToken() ?: return@withLock "서버에 연결되어 있지 않습니다. 공장에 다시 입장하세요"
+        )
         refreshPendingIds()
-        var pending = settings.pendingItems()
-        var keptNotice = ""
-        val doneMovementDeletes = mutableSetOf<Int>()
-        for (i in 0 until pending.length()) {
-            val item = pending.optJSONObject(i) ?: continue
+        val out = Outbox(settings.pendingItems())
+        sendDeletes(token, out)?.let { return@withLock it }
+        val dirtyStamp = settings.mastersDirtyAt()
+        val withMasters = dirtyStamp > 0L && settings.access.first().mastersOpen()
+        sendPush(token, out, includeMasters = withMasters)?.let { return@withLock it }
+        val message = if (out.notice.isBlank()) "서버에 보냈습니다" else "서버에 보냈습니다. ${out.notice}"
+        if (!withMasters) return@withLock message
+        settings.clearMastersDirty(dirtyStamp)
+        withPhotos(token, message)
+    }
+
+    private class Outbox(var pending: JSONArray, var notice: String = "")
+
+    private suspend fun sendDeletes(token: String, out: Outbox): String? {
+        val done = mutableSetOf<Int>()
+        for (i in 0 until out.pending.length()) {
+            val item = out.pending.optJSONObject(i) ?: continue
             if (item.optString("kind") !in DELETE_KINDS) continue
             val deleted = when (item.optString("kind")) {
                 "delete_material" -> api.deleteMaterial(token, item)
@@ -198,19 +219,73 @@ class SyncCoordinator(
                         return "다시 로그인하세요"
                     }
                     if (deleted.code == "MONTH_CLOSED" && item.optString("kind") == "delete_movement") {
-                        doneMovementDeletes += i
-                        keptNotice = "마감된 달 이력은 서버에서 지우지 않았습니다"
+                        done += i
+                        out.notice = "마감된 달 이력은 서버에서 지우지 않았습니다"
+                    }
+                    if (deleted.code == "FORBIDDEN" && item.optString("kind") == "delete_movement") {
+                        done += i
+                        out.notice = deleted.message.ifBlank { "검색만 가능한 이름입니다" }
                     }
                 }
-                is ApiResult.Ok -> if (item.optString("kind") == "delete_movement") doneMovementDeletes += i
+                is ApiResult.Ok -> if (item.optString("kind") == "delete_movement") done += i
             }
         }
-        if (doneMovementDeletes.isNotEmpty()) {
+        if (done.isNotEmpty()) {
             val next = JSONArray()
-            for (i in 0 until pending.length()) if (i !in doneMovementDeletes) next.put(pending.get(i))
-            pending = next
-            settings.setPendingItems(pending)
+            for (i in 0 until out.pending.length()) if (i !in done) next.put(out.pending.get(i))
+            out.pending = next
+            settings.setPendingItems(next)
         }
+        return null
+    }
+
+    private suspend fun sendPush(token: String, out: Outbox, includeMasters: Boolean): String? {
+        val pushBody = buildPush(out.pending, includeMasters)
+        if (pushBody.length() == 0) return null
+        when (val pushed = api.push(token, pushBody)) {
+            is ApiResult.Err -> {
+                if (pushed.code == "UNAUTHORIZED") {
+                    settings.clearTokens()
+                    return "다시 로그인하세요"
+                }
+                return pushed.message
+            }
+            is ApiResult.Ok -> {
+                val rejected = pushed.data.optJSONArray("rejected") ?: JSONArray()
+                var pending = PendingAfterImport.dropAccepted(out.pending, pushed.data.optJSONArray("accepted"))
+                pending = PendingAfterImport.dropAccepted(pending, PendingAfterImport.invalid(rejected))
+                val inUse = PendingAfterImport.inUseDeletes(rejected)
+                if (inUse.isNotEmpty()) {
+                    pending = PendingAfterImport.dropDeletes(pending, inUse)
+                    out.notice = (0 until rejected.length())
+                        .mapNotNull { rejected.optJSONObject(it) }
+                        .firstOrNull { it.optString("code") == "IN_USE" }
+                        ?.optString("message").orEmpty()
+                }
+                out.pending = pending
+                settings.setPendingItems(pending)
+                val notices = (0 until rejected.length())
+                    .mapNotNull { rejected.optJSONObject(it) }
+                    .filter { it.optString("code") != "IN_USE" }
+                val blocking = notices.firstOrNull { it.optString("code") !in setOf("VALIDATION", "FORBIDDEN") }
+                if (blocking != null) {
+                    return blocking.optString("message").ifBlank { "일부 전송이 거절되었습니다" }
+                }
+                val forbidden = notices.firstOrNull { it.optString("code") == "FORBIDDEN" }
+                if (forbidden != null && out.notice.isBlank()) {
+                    out.notice = forbidden.optString("message").ifBlank { "검색만 가능한 이름입니다" }
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun syncNowLocked(month: YearMonthKey, role: UserRole): String {
+        var token = requireToken() ?: return "서버에 연결되어 있지 않습니다. 공장에 다시 입장하세요"
+        token = refreshIfNeeded(token)
+        refreshPendingIds()
+        val out = Outbox(settings.pendingItems())
+        sendDeletes(token, out)?.let { return it }
         val localBundle = db().exportBundle()
         var probe: JSONObject? = null
         if (role == UserRole.MANAGER && localBundle.materials.isNotEmpty()) {
@@ -222,49 +297,18 @@ class SyncCoordinator(
                     return "설정에서 관리책임자 이름·공장 암호·관리자 암호를 넣고 「공장 전환」을 누르세요. 이 폰 입고는 그대로 있습니다"
                 }
                 if (imported is ApiResult.Ok) {
-                    pending = PendingAfterImport.dropUploadedKinds(pending)
-                    settings.setPendingItems(pending)
+                    out.pending = PendingAfterImport.dropUploadedKinds(out.pending)
+                    settings.setPendingItems(out.pending)
                 }
             }
         }
         if (probe == null) probe = snapshot(token, month)
-        pending = PendingAfterImport.dropAlreadyOnServer(pending, probe?.optJSONArray("movements"))
-        settings.setPendingItems(pending)
+        out.pending = PendingAfterImport.dropAlreadyOnServer(out.pending, probe?.optJSONArray("movements"))
+        settings.setPendingItems(out.pending)
         val dirtyStamp = settings.mastersDirtyAt()
-        val pushBody = buildPush(pending, settings.access.first().mastersOpen() && dirtyStamp > 0)
-        if (pushBody.length() > 0) {
-            when (val pushed = api.push(token, pushBody)) {
-                is ApiResult.Err -> {
-                    if (pushed.code == "UNAUTHORIZED") {
-                        settings.clearTokens()
-                        return "다시 로그인하세요"
-                    }
-                    return pushed.message
-                }
-                is ApiResult.Ok -> {
-                    val rejected = pushed.data.optJSONArray("rejected") ?: JSONArray()
-                    pending = PendingAfterImport.dropAccepted(pending, pushed.data.optJSONArray("accepted"))
-                    pending = PendingAfterImport.dropAccepted(pending, PendingAfterImport.invalid(rejected))
-                    settings.setPendingItems(pending)
-                    val inUse = PendingAfterImport.inUseDeletes(rejected)
-                    if (inUse.isNotEmpty()) {
-                        pending = PendingAfterImport.dropDeletes(pending, inUse)
-                        settings.setPendingItems(pending)
-                        keptNotice = (0 until rejected.length())
-                            .mapNotNull { rejected.optJSONObject(it) }
-                            .firstOrNull { it.optString("code") == "IN_USE" }
-                            ?.optString("message").orEmpty()
-                    }
-                    if (rejected.length() > inUse.size) {
-                        val first = (0 until rejected.length())
-                            .mapNotNull { rejected.optJSONObject(it) }
-                            .firstOrNull { it.optString("code") != "IN_USE" }
-                        val msg = first?.optString("message").orEmpty()
-                        return msg.ifBlank { "일부 전송이 거절되었습니다" }
-                    }
-                }
-            }
-        }
+        sendPush(token, out, settings.access.first().mastersOpen() && dirtyStamp > 0)?.let { return it }
+        var pending = out.pending
+        val keptNotice = out.notice
         for (i in 0 until pending.length()) {
             val item = pending.optJSONObject(i) ?: continue
             val extra = runExtra(token, item) ?: continue
@@ -390,7 +434,8 @@ class SyncCoordinator(
     private suspend fun applyMe(snap: JSONObject) {
         val me = snap.optJSONObject("me") ?: return
         val role = runCatching { UserRole.valueOf(me.optString("role")) }.getOrNull() ?: return
-        settings.setAccess(role, role == UserRole.MANAGER || me.optBoolean("canEditMasters"))
+        val canRecord = role == UserRole.MANAGER || !me.has("canRecord") || me.optBoolean("canRecord")
+        settings.setAccess(role, role == UserRole.MANAGER || me.optBoolean("canEditMasters"), canRecord)
         val left = me.optLong("mastersUntil") - snap.optLong("serverTime")
         settings.setMastersUntil(if (left > 0) System.currentTimeMillis() + left else 0L)
     }
@@ -590,6 +635,16 @@ class SyncCoordinator(
         private val syncLock = Mutex()
 
         private val EXTRA_KINDS = setOf("close", "reopen", "stocktake")
+
+        private val QUICK_KINDS = setOf(
+            "movement",
+            "production",
+            "finished_production",
+            "delete_movement",
+            "delete_material",
+            "delete_product",
+            "delete_finished"
+        )
 
         private val DELETE_KINDS = setOf(
             "delete_movement",

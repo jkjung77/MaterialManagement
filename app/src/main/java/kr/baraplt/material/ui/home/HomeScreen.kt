@@ -66,7 +66,9 @@ fun HomeScreen(
                         state.staffName,
                         when {
                             state.role.name == "MANAGER" -> "관리책임자"
+                            state.canEditMasters && !state.canRecord -> "담당자·검색·기초정보"
                             state.canEditMasters -> "담당자·기초정보"
+                            !state.canRecord -> "담당자·검색"
                             else -> "담당자"
                         },
                         if (state.serverLinked) "서버 연결" else "이 폰만"
@@ -124,6 +126,15 @@ fun HomeScreen(
                         val productLow = ws.products.count { it.stockLow }
                         KpiTile("재고경보", "${low}건", "안전재고 이하", Modifier.weight(1f))
                         KpiTile("단품경보", "${productLow}건", "단품 안전재고 이하", Modifier.weight(1f))
+                    }
+                }
+                if (!state.canRecord) {
+                    item {
+                        Text(
+                            "이 이름은 검색만 할 수 있습니다. 입고·생산 저장은 실적 입력이 켜진 사람만 합니다.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 item { SectionTitle("오늘 할 일") }

@@ -167,6 +167,7 @@ fun ProductionScreen(
             text = {
                 Column {
                     if (state.closed) Text("마감된 달은 수정하지 않습니다.")
+                    else if (!state.canRecord) Text("검색만 가능한 이름입니다. 실적은 볼 수 있고, 저장은 되지 않습니다.")
                     else {
                         NumberField(qtyText, { qtyText = it }, "생산수량")
                         NumberField(defectText, { defectText = it }, "불량")

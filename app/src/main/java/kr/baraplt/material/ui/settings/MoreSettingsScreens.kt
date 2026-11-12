@@ -307,14 +307,16 @@ fun SettingsScreen(
             item {
                 val roleText = when {
                     state.role == UserRole.MANAGER -> "관리책임자"
-                    state.canEditMasters -> "담당자 · 기초정보 수정 가능"
-                    else -> "담당자"
+                    state.canEditMasters && !state.canRecord -> "담당자 · 검색 · 기초정보 수정 가능"
+                    state.canEditMasters -> "담당자 · 실적 입력 · 기초정보 수정 가능"
+                    !state.canRecord -> "담당자 · 검색만"
+                    else -> "담당자 · 실적 입력"
                 }
                 Text("지금 권한: $roleText", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (state.serverLinked) {
-                        "서버에 연결된 폰은 서버 권한을 따릅니다. 입장은 모두 공장 암호만 씁니다. 담당자가 자재·단품·완제품을 추가·수정하려면 그때 관리자 암호를 넣습니다(1시간 유지)."
+                        "서버에 연결된 폰은 서버 권한을 따릅니다. 입장은 모두 공장 암호만 씁니다. 실적 입력이 켜진 사람만 입고와 생산을 저장합니다. 담당자가 자재·단품·완제품을 추가·수정하려면 그때 관리자 암호를 넣습니다(1시간 유지)."
                     } else {
                         "서버에 연결되지 않은 폰입니다. 이 폰에서만 PIN으로 관리책임자 전환을 합니다. 기본 PIN 0000"
                     },
@@ -366,9 +368,9 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text("기초정보 수정 권한", style = MaterialTheme.typography.titleSmall)
+                    Text("담당자 권한", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "켜 둔 담당자는 관리자 암호 없이도 자재·단품·완제품을 추가·수정할 수 있습니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다. 이 공장에 한 번 입장한 이름이 나옵니다.",
+                        "실적 입력은 입고·폐기·반출·생산 저장입니다. 끄면 검색만 됩니다. 기초정보 수정은 관리자 암호 없이 자재·단품·완제품을 고치는 권한입니다. 처음 들어온 이름은 실적 입력이 켜져 있습니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -392,26 +394,46 @@ fun SettingsScreen(
                                 Text(
                                     when {
                                         user.role == "MANAGER" -> "관리책임자"
-                                        user.canEditMasters -> "기초정보 수정 가능"
-                                        else -> "실적 입력만"
+                                        !user.canRecord && user.canEditMasters -> "검색 · 기초정보 수정"
+                                        !user.canRecord -> "검색만"
+                                        user.canEditMasters -> "실적 입력 · 기초정보 수정"
+                                        else -> "실적 입력"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                            if (user.role != "MANAGER") {
-                                Switch(
-                                    checked = user.canEditMasters,
-                                    onCheckedChange = { allow ->
-                                        vm.setUserPermission(user.id, allow) { err ->
-                                            if (err == null) {
-                                                users = users?.map {
-                                                    if (it.id == user.id) it.copy(canEditMasters = allow) else it
+                                if (user.role != "MANAGER") {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("실적 입력", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                        Switch(
+                                            checked = user.canRecord,
+                                            onCheckedChange = { allow ->
+                                                vm.setUserPermission(user.id, canRecord = allow) { err ->
+                                                    if (err == null) {
+                                                        users = users?.map {
+                                                            if (it.id == user.id) it.copy(canRecord = allow) else it
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
+                                        )
                                     }
-                                )
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("기초정보 수정", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                        Switch(
+                                            checked = user.canEditMasters,
+                                            onCheckedChange = { allow ->
+                                                vm.setUserPermission(user.id, canEditMasters = allow) { err ->
+                                                    if (err == null) {
+                                                        users = users?.map {
+                                                            if (it.id == user.id) it.copy(canEditMasters = allow) else it
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -503,7 +525,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.36 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.40 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

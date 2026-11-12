@@ -37,6 +37,7 @@ class SettingsStore(private val context: Context) {
     private val gradeNormalKey = intPreferencesKey("grade_normal_percent")
     private val screenLabelsKey = stringPreferencesKey("screen_labels")
     private val canEditMastersKey = booleanPreferencesKey("can_edit_masters")
+    private val canRecordKey = booleanPreferencesKey("can_record")
     private val managerPasswordSetKey = booleanPreferencesKey("manager_password_set")
     private val mastersUntilKey = longPreferencesKey("masters_until")
 
@@ -59,6 +60,7 @@ class SettingsStore(private val context: Context) {
         ServerAccess(
             role = role,
             canEditMasters = role == UserRole.MANAGER || (it[canEditMastersKey] ?: false),
+            canRecord = role == UserRole.MANAGER || (it[canRecordKey] ?: true),
             managerPasswordSet = it[managerPasswordSetKey] ?: true,
             mastersUntil = it[mastersUntilKey] ?: 0L
         )
@@ -68,10 +70,11 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[mastersUntilKey] = until }
     }
 
-    suspend fun setAccess(role: UserRole, canEditMasters: Boolean, managerPasswordSet: Boolean? = null) {
+    suspend fun setAccess(role: UserRole, canEditMasters: Boolean, canRecord: Boolean, managerPasswordSet: Boolean? = null) {
         context.dataStore.edit {
             it[roleKey] = role.name
             it[canEditMastersKey] = canEditMasters
+            it[canRecordKey] = canRecord
             if (managerPasswordSet != null) it[managerPasswordSetKey] = managerPasswordSet
         }
     }
@@ -218,6 +221,7 @@ class SettingsStore(private val context: Context) {
 data class ServerAccess(
     val role: UserRole = UserRole.STAFF,
     val canEditMasters: Boolean = false,
+    val canRecord: Boolean = true,
     val managerPasswordSet: Boolean = true,
     val mastersUntil: Long = 0L
 ) {

@@ -48,6 +48,7 @@ def issue_tokens(user: dict[str, Any], workspace: dict[str, Any]) -> dict[str, A
             "name": user["name"],
             "role": user["role"],
             "canEditMasters": user["role"] == "MANAGER" or bool(user.get("can_edit_masters")),
+            "canRecord": user["role"] == "MANAGER" or bool(user.get("can_record", True)),
         },
         "managerPasswordSet": bool(workspace.get("manager_password_hash")),
     }

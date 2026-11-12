@@ -262,7 +262,7 @@ object PendingAfterImport {
         val out = JSONArray()
         for (i in 0 until rejected.length()) {
             val r = rejected.optJSONObject(i) ?: continue
-            if (r.optString("code") == "VALIDATION") out.put(r)
+            if (r.optString("code") == "VALIDATION" || r.optString("code") == "FORBIDDEN") out.put(r)
         }
         return out
     }

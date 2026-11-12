@@ -4,7 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -49,6 +52,7 @@ data class AppUiState(
     val workspace: Workspace? = null,
     val role: UserRole = UserRole.STAFF,
     val mastersGrant: Boolean = false,
+    val canRecord: Boolean = true,
     val managerPasswordSet: Boolean = true,
     val mastersUntil: Long = 0L,
     val staffName: String = "담당자",
@@ -67,11 +71,13 @@ data class AppUiState(
 
     /** 지금 권한이 없어도 관리자 암호로 열 수 있으면 추가·수정 버튼을 보여 준다. */
     val mastersReachable: Boolean get() = canEditMasters || serverLinked
-    val canEditOps: Boolean get() = !closed
+    val canEditOps: Boolean get() = canRecord && !closed
     val canClose: Boolean get() = role == UserRole.MANAGER
 }
 
 private const val NO_MASTERS = "기초정보 수정은 관리자 암호를 넣은 뒤 할 수 있습니다"
+private const val RESUME_SYNC_GAP_MS = 2 * 60 * 1000L
+private const val NO_RECORD = "검색만 가능한 이름입니다. 실적 입력은 관리책임자가 권한에서 켭니다."
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -104,24 +110,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         app.container.bind(id)
                         settings.workingMonth.flatMapLatest { month ->
                             combine(
-                                combine(
-                                    combine(
-                                        repo.observeMaterials(),
-                                        repo.observeProducts(),
-                                        repo.observeFinished(),
-                                        repo.observeBom(),
-                                        repo.observeComposition()
-                                    ) { _, _, _, _, _ -> 0 },
-                                    repo.observeFinishedOutput(month),
-                                    repo.observeProductOpenings(month)
-                                ) { _, _, _ -> 0 },
-                                combine(
-                                    repo.observeMonthMovements(month),
-                                    repo.observeProduction(month),
-                                    repo.observeCloses(),
-                                    repo.observeFinishedPlans(month),
-                                    settings.access
-                                ) { _, _, _, _, access -> access },
+                                workspaceOf(month),
+                                settings.access.distinctUntilChanged(),
                                 combine(
                                     combine(
                                         settings.staffName,
@@ -135,20 +125,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 ) { left, right ->
                                     arrayOf(left[0], left[1], left[2], left[3], right[0], right[1])
                                 }
-                            ) { _, access, extra ->
+                            ) { ws, access, extra ->
                                 val name = extra[0] as String
                                 val linked = extra[1] as Boolean
                                 val queue = extra[2] as String
                                 val msg = extra[3] as String?
                                 val epoch = extra[4] as Int
                                 val bounds = extra[5] as Pair<*, *>
-                                val ws = repo.buildWorkspace(month)
                                 AppUiState(
                                     ready = true,
                                     workspaceId = id,
                                     workspace = ws,
                                     role = access.role,
                                     mastersGrant = access.canEditMasters,
+                                    canRecord = access.canRecord,
                                     managerPasswordSet = access.managerPasswordSet,
                                     mastersUntil = access.mastersUntil,
                                     staffName = name,
@@ -166,6 +156,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
+
+    /**
+     * 재고 계산은 자재·단품 수에 비례해 무겁다. 표의 내용이 바뀔 때만, 화면 스레드 밖에서 한다.
+     * 저장 한 번에 표가 여러 개 바뀌어도 밀린 변경은 한 번으로 묶는다.
+     */
+    private fun workspaceOf(month: YearMonthKey): Flow<Workspace> =
+        combine(
+            combine(
+                repo.observeMaterials(),
+                repo.observeProducts(),
+                repo.observeFinished(),
+                repo.observeBom(),
+                repo.observeComposition()
+            ) { _, _, _, _, _ -> Unit },
+            combine(
+                repo.observeMonthMovements(month),
+                repo.observeProduction(month),
+                repo.observeOpenings(month),
+                repo.observeProductPlans(month),
+                repo.observeFinishedPlans(month)
+            ) { _, _, _, _, _ -> Unit },
+            combine(
+                repo.observeFinishedOutput(month),
+                repo.observeProductOpenings(month),
+                repo.observeCloses()
+            ) { _, _, _ -> Unit }
+        ) { _, _, _ -> Unit }
+            .conflate()
+            .map { withContext(Dispatchers.Default) { repo.buildWorkspace(month) } }
 
     val screenLabels: StateFlow<ScreenLabels> =
         settings.screenLabels.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScreenLabels())
@@ -345,10 +364,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = uiState.value
         if (!state.serverLinked) return
         runCatching {
-            withContext(Dispatchers.IO) { app.container.sync().syncNow(state.month, state.role) }
+            withContext(Dispatchers.IO) { app.container.sync().pushNow(state.month, state.role) }
         }.onSuccess { text ->
-            photoEpoch.value = photoEpoch.value + 1
             if (text.contains("로그인") || text.contains("거절") || text.contains("이 폰에 저장")) show(text)
+        }
+    }
+
+    /** 앱을 열거나 다시 돌아왔을 때 다른 폰 입력을 받는다. 너무 자주 받지 않도록 간격을 둔다. */
+    fun refreshFromServer() {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.serverLinked || state.workspace == null) return@launch
+            if (System.currentTimeMillis() - settings.lastSyncAt.first() < RESUME_SYNC_GAP_MS) return@launch
+            runCatching {
+                withContext(Dispatchers.IO) { app.container.sync().syncNow(state.month, state.role) }
+            }.onSuccess { text ->
+                photoEpoch.value = photoEpoch.value + 1
+                if (text.contains("로그인") || text.contains("거절")) show(text)
+            }
         }
     }
 
@@ -427,10 +460,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setUserPermission(userId: Long, canEditMasters: Boolean, onResult: (String?) -> Unit) {
+    fun setUserPermission(
+        userId: Long,
+        canEditMasters: Boolean? = null,
+        canRecord: Boolean? = null,
+        onResult: (String?) -> Unit
+    ) {
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
-                SyncCoordinator(settings, app.container.api, null).setUserPermission(userId, canEditMasters)
+                SyncCoordinator(settings, app.container.api, null).setUserPermission(userId, canEditMasters, canRecord)
             }
             if (err != null) show(err)
             onResult(err)
@@ -478,7 +516,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settings.markMastersDirty()
         if (photo != null) applyItemPhoto(photo)
         show("자재를 저장했습니다")
-        syncAfterChange()
+        viewModelScope.launch { syncAfterChange() }
         return true
     }
 
@@ -504,8 +542,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 photoEpoch.value = photoEpoch.value + 1
             }
             show("자재를 삭제했습니다")
-            syncAfterChange()
             onDone(true)
+            syncAfterChange()
         }
     }
 
@@ -569,8 +607,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 photoEpoch.value = photoEpoch.value + 1
             }
             show("단품을 삭제했습니다")
-            syncAfterChange()
             onDone(true)
+            syncAfterChange()
         }
     }
 
@@ -608,6 +646,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setFinishedProduction(finishedId: Long, day: Int, qty: Int) {
         viewModelScope.launch {
             val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
             if (state.closed) {
                 show("마감된 달은 실적을 수정하지 않습니다")
                 return@launch
@@ -655,8 +697,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             settings.enqueue(SyncCoordinator.deleteFinished(id, item?.codeNo ?: 0))
             show("완성품을 삭제했습니다")
-            syncAfterChange()
             onDone(true)
+            syncAfterChange()
         }
     }
 
@@ -670,6 +712,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                onDone(false)
+                return@launch
+            }
             if (state.closed) {
                 show("마감된 달은 입력을 할 수 없습니다")
                 onDone(false)
@@ -724,6 +771,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMovement(item: StockMovementEntity) {
         viewModelScope.launch {
+            if (!uiState.value.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
             if (uiState.value.closed) {
                 show("마감된 달은 삭제할 수 없습니다")
                 return@launch
@@ -739,6 +790,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun replaceMovement(old: StockMovementEntity, qty: Double, date: String, note: String) {
         viewModelScope.launch {
             val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
             if (state.closed) {
                 show("마감된 달은 수정할 수 없습니다")
                 return@launch
@@ -800,6 +855,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setProduction(productId: Long, day: Int, qty: Int, defect: Int = 0) {
         viewModelScope.launch {
             val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
             if (state.closed) {
                 show("마감된 달은 실적을 수정하지 않습니다")
                 return@launch

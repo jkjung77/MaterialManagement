@@ -67,18 +67,28 @@ class MaterialApi(private val baseUrl: String = DEFAULT_BASE) {
                     name = it.optString("name"),
                     role = it.optString("role"),
                     canEditMasters = it.optBoolean("canEditMasters"),
+                    canRecord = it.optBoolean("canRecord", true),
                     isActive = it.optBoolean("isActive", true)
                 )
             }
         }
 
-    suspend fun setUserPermission(token: String, userId: Long, canEditMasters: Boolean): ApiResult<JSONObject> =
-        request(
+    suspend fun setUserPermission(
+        token: String,
+        userId: Long,
+        canEditMasters: Boolean? = null,
+        canRecord: Boolean? = null
+    ): ApiResult<JSONObject> {
+        val body = JSONObject()
+        if (canEditMasters != null) body.put("canEditMasters", canEditMasters)
+        if (canRecord != null) body.put("canRecord", canRecord)
+        return request(
             "PUT",
             "/workspaces/me/users/$userId/permissions",
             auth = token,
-            body = JSONObject().put("canEditMasters", canEditMasters)
+            body = body
         ) { it.optJSONObject("data") ?: it }
+    }
 
     suspend fun changeWorkspacePassword(token: String, current: String, next: String): ApiResult<JSONObject> =
         request(
@@ -253,6 +263,7 @@ data class LoginData(
     val userName: String,
     val role: String,
     val canEditMasters: Boolean = false,
+    val canRecord: Boolean = true,
     val managerPasswordSet: Boolean = true
 ) {
     companion object {
@@ -267,6 +278,7 @@ data class LoginData(
                 userName = user.optString("name"),
                 role = role,
                 canEditMasters = role == "MANAGER" || user.optBoolean("canEditMasters"),
+                canRecord = role == "MANAGER" || !user.has("canRecord") || user.optBoolean("canRecord"),
                 managerPasswordSet = obj.optBoolean("managerPasswordSet", true)
             )
         }
@@ -278,6 +290,7 @@ data class WorkspaceUser(
     val name: String,
     val role: String,
     val canEditMasters: Boolean,
+    val canRecord: Boolean = true,
     val isActive: Boolean
 )
 

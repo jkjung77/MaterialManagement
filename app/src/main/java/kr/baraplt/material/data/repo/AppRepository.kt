@@ -48,6 +48,8 @@ class AppRepository(private val db: AppDatabase) {
     fun observeFinishedPlans(month: YearMonthKey) = db.monthlyPlans().observeMonth(month.value)
     fun observeFinishedOutput(month: YearMonthKey) = db.finishedProduction().observeMonth(month.value)
     fun observeProductOpenings(month: YearMonthKey) = db.productOpenings().observeMonth(month.value)
+    fun observeOpenings(month: YearMonthKey) = db.openings().observeMonth(month.value)
+    fun observeProductPlans(month: YearMonthKey) = db.productPlans().observeMonth(month.value)
 
     suspend fun buildWorkspace(month: YearMonthKey): Workspace {
         val materials = db.materials().getAll().filter { it.isActive }
@@ -427,9 +429,21 @@ class AppRepository(private val db: AppDatabase) {
         if (bundle.materials.isNotEmpty()) db.materials().insertAll(bundle.materials.map { it.copy(id = 0) })
     }
 
+    /** 한 번에 바꿔서, 도중에 목록이 비었다가 다시 차며 스크롤이 맨 위로 가는 일이 없게 한다. */
     suspend fun restoreBundle(bundle: BackupBundle) = withContext(Dispatchers.IO) {
-        db.clearAllTables()
-        restoreWithIds(bundle)
+        db.withTransaction {
+            val sql = db.openHelper.writableDatabase
+            ALL_TABLES.forEach { sql.execSQL("DELETE FROM $it") }
+            restoreWithIds(bundle)
+        }
+    }
+
+    private companion object {
+        val ALL_TABLES = listOf(
+            "materials", "opening_stocks", "stock_movements", "products", "product_openings",
+            "product_bom", "daily_production", "product_plans", "finished_goods",
+            "finished_composition", "finished_production", "monthly_plans", "month_closes"
+        )
     }
 
     private suspend fun restoreWithIds(bundle: BackupBundle) {

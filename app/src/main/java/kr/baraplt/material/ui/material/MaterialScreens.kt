@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,7 +75,7 @@ fun MaterialListScreen(
     canAdd: Boolean,
     onMessage: (String) -> Unit = {}
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val scan = rememberBarcodeScan(onError = onMessage) { code ->
         val hit = BarcodeLookup.pick(code, state.workspace?.materials.orEmpty(), { it.barcode }, { it.codeNo })
         if (hit != null) onOpen(hit.id) else {
@@ -82,7 +83,7 @@ fun MaterialListScreen(
             onMessage("바코드 $code 자재를 찾지 못했습니다")
         }
     }
-    var onlyAlert by remember { mutableStateOf(false) }
+    var onlyAlert by rememberSaveable { mutableStateOf(false) }
     val items = state.workspace?.materials.orEmpty()
         .filter { if (!onlyAlert) true else it.status != StockStatus.OK }
         .filter {

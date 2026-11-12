@@ -59,6 +59,9 @@ interface OpeningStockDao {
     @Query("SELECT * FROM opening_stocks WHERE yearMonth = :yearMonth")
     suspend fun forMonth(yearMonth: String): List<OpeningStockEntity>
 
+    @Query("SELECT * FROM opening_stocks WHERE yearMonth = :yearMonth")
+    fun observeMonth(yearMonth: String): Flow<List<OpeningStockEntity>>
+
     @Query("SELECT * FROM opening_stocks")
     suspend fun getAll(): List<OpeningStockEntity>
 
@@ -190,6 +193,9 @@ interface ProductionDao {
 interface ProductPlanDao {
     @Query("SELECT * FROM product_plans WHERE yearMonth = :yearMonth")
     suspend fun forMonth(yearMonth: String): List<ProductPlanEntity>
+
+    @Query("SELECT * FROM product_plans WHERE yearMonth = :yearMonth")
+    fun observeMonth(yearMonth: String): Flow<List<ProductPlanEntity>>
 
     @Query("SELECT * FROM product_plans")
     suspend fun getAll(): List<ProductPlanEntity>
