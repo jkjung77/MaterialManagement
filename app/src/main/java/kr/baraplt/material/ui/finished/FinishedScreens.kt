@@ -36,7 +36,6 @@ import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.domain.ItemMatch
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.formatMoney
-import kr.baraplt.material.domain.formatPct
 import kr.baraplt.material.domain.formatQtyExact
 import kr.baraplt.material.domain.parseNumber
 import kr.baraplt.material.ui.AppUiState
@@ -62,7 +61,6 @@ fun FinishedListScreen(
     onEdit: (Long) -> Unit,
     onOutput: () -> Unit = {}
 ) {
-    val guard = rememberMastersGuard(state, vm)
     var query by remember { mutableStateOf("") }
     val finished = state.workspace?.finished.orEmpty().filter { item ->
         query.isBlank() ||
@@ -81,7 +79,7 @@ fun FinishedListScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Text(
-                "월계획과 일일 실적을 관리합니다. 완성품 실적을 넣으면 구성 단품 재고가 빠집니다.",
+                "이름을 누르면 구성 단품과 월계획을 넣고 고칩니다. 완성품 실적을 넣으면 구성 단품 재고가 빠집니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
             )
@@ -96,27 +94,8 @@ fun FinishedListScreen(
             items(finished, key = { it.id }) { f ->
                 AppCard(onClick = { if (state.mastersReachable) onEdit(f.id) }) {
                     Text("NO.${f.codeNo}  ${f.name}", style = MaterialTheme.typography.titleMedium)
-                    KeyValue("판매단가", "${formatMoney(f.sellPrice)}원")
-                    KeyValue("완제품 자재비", "${formatMoney(f.materialCost)}원")
-                    KeyValue("자재비율", formatPct(f.materialRatio))
                     KeyValue("월 생산계획", f.monthPlan.toString())
                     KeyValue("이달 실적", "${f.produced} · ${formatMoney(f.salesAmount)}원")
-                    Text("구성: ${f.productNames.joinToString(" + ").ifBlank { "-"} }", style = MaterialTheme.typography.bodyMedium)
-                    if (state.canEditOps && state.mastersReachable) {
-                        Spacer(Modifier.height(8.dp))
-                        var plan by remember(f.id, f.monthPlan) { mutableStateOf(f.monthPlan.takeIf { it > 0 }?.toString().orEmpty()) }
-                        NumberField(plan, { plan = it }, "이달 월계획 수정")
-                        GhostButton("계획 저장") {
-                            val q = parseNumber(plan)?.toInt() ?: 0
-                            guard {
-                                vm.saveFinished(
-                                    FinishedGoodEntity(id = f.id, codeNo = f.codeNo, name = f.name, sellPrice = f.sellPrice),
-                                    f.productIds.mapIndexed { i, id -> id to f.qtyAt(i) },
-                                    q
-                                )
-                            }
-                        }
-                    }
                 }
             }
             }

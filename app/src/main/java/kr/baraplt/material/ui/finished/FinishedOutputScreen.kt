@@ -103,13 +103,6 @@ fun FinishedOutputScreen(
                                 "이달 합계 ${item.produced} · ${formatMoney(item.salesAmount)}원",
                                 style = MaterialTheme.typography.bodyMedium
                             )
-                            val parts = item.productNames.mapIndexed { i, name ->
-                                "$name ×${item.qtyAt(i)}"
-                            }
-                            Text(
-                                "구성: ${parts.joinToString(" + ").ifBlank { "-" }}",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
                             Spacer(Modifier.height(12.dp))
                             DayGrid(state.month.year, state.month.month, days, qtyByDay, selectedDay) { day ->
                                 selectedDay = day

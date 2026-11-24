@@ -2,6 +2,7 @@ package kr.baraplt.material.ui.history
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +24,7 @@ import kr.baraplt.material.ui.AppUiState
 import kr.baraplt.material.ui.AppViewModel
 import kr.baraplt.material.ui.components.AppCard
 import kr.baraplt.material.ui.components.AppScreenScaffold
+import kr.baraplt.material.ui.components.DayGrid
 import kr.baraplt.material.ui.components.GhostButton
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -33,9 +35,20 @@ fun HistoryScreen(
     onBack: () -> Unit
 ) {
     var type by remember { mutableStateOf<String?>(null) }
+    var selectedDay by remember(state.month) { mutableStateOf<Int?>(null) }
     val materials = state.workspace?.materials?.associateBy { it.id }.orEmpty()
-    val rows = state.workspace?.movements.orEmpty()
+    val monthRows = state.workspace?.movements.orEmpty()
         .filter { type == null || it.type == type }
+    val marked = monthRows
+        .mapNotNull { it.occurredOn.takeLast(2).toIntOrNull() }
+        .distinct()
+        .associateWith { 1 }
+    val rows = if (selectedDay == null) {
+        monthRows
+    } else {
+        val day = "%02d".format(selectedDay)
+        monthRows.filter { it.occurredOn.endsWith("-$day") }
+    }
     AppScreenScaffold(title = "입출고 이력", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -43,11 +56,34 @@ fun HistoryScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = type == null, onClick = { type = null }, label = { Text("전체") })
                     MovementType.entries.forEach { t ->
                         FilterChip(selected = type == t.name, onClick = { type = t.name }, label = { Text(t.label) })
                     }
+                }
+            }
+            item {
+                Text(
+                    if (selectedDay == null) {
+                        "날짜를 누르면 그날 이력만 보입니다. 같은 날짜를 다시 누르면 이달 전체가 나옵니다."
+                    } else {
+                        "${state.month.month}월 ${selectedDay}일 · ${rows.size}건"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item {
+                DayGrid(
+                    state.month.year,
+                    state.month.month,
+                    state.month.dayCount(),
+                    marked,
+                    selectedDay,
+                    showQty = false
+                ) { day ->
+                    selectedDay = if (selectedDay == day) null else day
                 }
             }
             items(rows, key = { it.id }) { mv ->
@@ -66,7 +102,12 @@ fun HistoryScreen(
                 }
             }
             if (rows.isEmpty()) {
-                item { Text("이달 이력이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                item {
+                    Text(
+                        if (selectedDay == null) "이달 이력이 없습니다." else "그날 이력이 없습니다.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
     }
