@@ -47,10 +47,14 @@ object XlsxExport {
                         "월실적",
                         listOf(
                             listOf("항목", "값"),
-                            listOf("판매금액", workspace.report.salesAmount),
+                            listOf("단품생산금액", workspace.report.salesAmount),
+                            listOf("판매금액", workspace.report.finishedSalesAmount),
+                            listOf("현자재 총금액", workspace.report.stockAmount),
+                            listOf("현단품 총금액", workspace.report.productStockAmount),
                             listOf("자재사용금액", workspace.report.usageAmount),
                             listOf("입고금액", workspace.report.purchaseAmount),
                             listOf("폐기금액", workspace.report.scrapCost),
+                            listOf("서열소손금액", workspace.report.sequenceScrapCost),
                             listOf("생산수량", workspace.report.producedQty),
                             listOf("입고수량", workspace.report.inboundQty),
                             listOf("자재비율", workspace.report.materialRatio),
@@ -61,10 +65,11 @@ object XlsxExport {
                 add(
                     XlsxWriter.Sheet(
                         "단품실적",
-                        listOf(listOf("번호", "단품", "판매단가", "월계획", "생산", "자재비", "자재비율", "사용금액", "판매금액")) +
+                        listOf(listOf("번호", "단품", "판매단가", "월계획", "생산", "사내", "서열", "출고", "완성품투입", "서열폐기", "자재비", "자재비율", "사용금액", "판매금액")) +
                             workspace.products.map { p ->
                                 listOf(
                                     p.codeNo, p.name, p.sellPrice, p.monthPlan, p.produced,
+                                    p.inhouse, p.sequence, p.shipped, p.consumed, p.sequenceScrap,
                                     p.materialCost, p.materialRatio, p.usageAmount, p.salesAmount
                                 )
                             }
@@ -141,6 +146,47 @@ object XlsxExport {
                     listOf(listOf("일자", "단품", "수량")) +
                         bundle.production.sortedBy { it.workDate }.map {
                             listOf(it.workDate, productName[it.productId] ?: it.productId, it.qty)
+                        }
+                )
+            )
+            add(
+                XlsxWriter.Sheet(
+                    "단품출고",
+                    listOf(listOf("일자", "단품", "수량")) +
+                        bundle.sequenceShipments.sortedBy { it.workDate }.map {
+                            listOf(it.workDate, productName[it.productId] ?: it.productId, it.qty)
+                        }
+                )
+            )
+            add(
+                XlsxWriter.Sheet(
+                    "서열폐기",
+                    listOf(listOf("일자", "단품", "수량", "메모")) +
+                        bundle.sequenceScraps.sortedBy { it.workDate }.map {
+                            listOf(it.workDate, productName[it.productId] ?: it.productId, it.qty, it.note)
+                        }
+                )
+            )
+            add(
+                XlsxWriter.Sheet(
+                    "단품시작재고",
+                    listOf(listOf("년월", "단품", "사내", "서열")) +
+                        bundle.productOpenings.map {
+                            listOf(it.yearMonth, productName[it.productId] ?: it.productId, it.qty, it.sequenceQty)
+                        }
+                )
+            )
+            add(
+                XlsxWriter.Sheet(
+                    "단품지원",
+                    listOf(listOf("완제품", "단품", "수량", "순번")) +
+                        bundle.finishedSupport.sortedWith(compareBy({ it.finishedGoodId }, { it.sortOrder })).map {
+                            listOf(
+                                finishedName[it.finishedGoodId] ?: it.finishedGoodId,
+                                productName[it.productId] ?: it.productId,
+                                it.qty,
+                                it.sortOrder
+                            )
                         }
                 )
             )

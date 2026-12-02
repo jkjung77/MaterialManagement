@@ -27,7 +27,6 @@ import kr.baraplt.material.ui.components.LockedBanner
 import kr.baraplt.material.ui.components.MonthSwitcher
 import kr.baraplt.material.ui.components.PrimaryButton
 import kr.baraplt.material.ui.components.SectionTitle
-import kr.baraplt.material.ui.components.StatusChip
 import kr.baraplt.material.ui.components.TwoCol
 import kr.baraplt.material.domain.ScreenLabels
 
@@ -39,11 +38,12 @@ fun HomeScreen(
     onNextMonth: () -> Unit,
     onInbound: () -> Unit,
     onProduction: () -> Unit,
+    onSequenceShip: () -> Unit = {},
     onFinishedOutput: () -> Unit = {},
+    onAlert: (String) -> Unit = {},
     onScrap: () -> Unit,
     onStocktake: () -> Unit,
     onMaterial: (Long) -> Unit,
-    onProduct: (Long) -> Unit = {},
     onSync: () -> Unit = {},
     titleSub: String = ""
 ) {
@@ -100,32 +100,44 @@ fun HomeScreen(
                             ratioGrade(ws.report.salesAmount, ws.report.materialRatio, state.gradeGood, state.gradeNormal),
                             Modifier.weight(1f)
                         )
-                        KpiTile("판매금액(단품)", formatMoney(ws.report.salesAmount), "원", Modifier.weight(1f))
+                        KpiTile(
+                            "단품생산금액",
+                            formatMoney(ws.report.salesAmount),
+                            "${ws.report.producedQty}대/개",
+                            Modifier.weight(1f)
+                        )
                     }
                 }
                 item {
                     TwoCol {
                         KpiTile(
-                            "완성품 실적",
+                            "판매금액",
                             formatMoney(ws.report.finishedSalesAmount),
                             "${ws.report.finishedProducedQty}대/개",
                             Modifier.weight(1f)
                         )
-                        KpiTile("단품생산", "${ws.report.producedQty}", "대/개", Modifier.weight(1f))
-                    }
-                }
-                item {
-                    TwoCol {
                         KpiTile("자재사용금액", formatMoney(ws.report.usageAmount), "원", Modifier.weight(1f))
-                        KpiTile("자재입고금액", formatMoney(ws.report.purchaseAmount), "원", Modifier.weight(1f))
                     }
                 }
                 item {
                     TwoCol {
+                        KpiTile("자재입고금액", formatMoney(ws.report.purchaseAmount), "원", Modifier.weight(1f))
+                        KpiTile("현자재 총금액", formatMoney(ws.report.stockAmount), "원", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    TwoCol {
+                        KpiTile("현단품 총금액", formatMoney(ws.report.productStockAmount), "사내+서열", Modifier.weight(1f))
                         val low = ws.materials.count { it.status != StockStatus.OK }
+                        KpiTile("자재경보", "${low}건", "안전재고 이하", Modifier.weight(1f), onClick = { onAlert("material") })
+                    }
+                }
+                item {
+                    TwoCol {
                         val productLow = ws.products.count { it.stockLow }
-                        KpiTile("재고경보", "${low}건", "안전재고 이하", Modifier.weight(1f))
-                        KpiTile("단품경보", "${productLow}건", "단품 안전재고 이하", Modifier.weight(1f))
+                        val sequenceLow = ws.products.count { it.sequenceLow }
+                        KpiTile("단품경보", "${productLow}건", "사내 안전재고 이하", Modifier.weight(1f), onClick = { onAlert("product") })
+                        KpiTile("서열경보", "${sequenceLow}건", "서열 안전재고 이하", Modifier.weight(1f), onClick = { onAlert("sequence") })
                     }
                 }
                 if (!state.canRecord) {
@@ -143,34 +155,13 @@ fun HomeScreen(
                     Spacer(Modifier.height(8.dp))
                     PrimaryButton("단품 생산실적", onClick = onProduction)
                     Spacer(Modifier.height(8.dp))
+                    PrimaryButton("단품출고(서열)", onClick = onSequenceShip)
+                    Spacer(Modifier.height(8.dp))
                     PrimaryButton("완성품 실적", onClick = onFinishedOutput)
                     Spacer(Modifier.height(8.dp))
                     TwoCol {
                         GhostButton("폐기/반출", Modifier.weight(1f), enabled = state.canEditOps, onClick = onScrap)
                         GhostButton("재고조사", Modifier.weight(1f), onClick = onStocktake)
-                    }
-                }
-                val productAlerts = ws.products.filter { it.stockLow }
-                if (productAlerts.isNotEmpty()) {
-                    item { SectionTitle("단품 안전재고 경보") }
-                    items(productAlerts, key = { "p-${it.id}" }) { p ->
-                        AppListCard(
-                            title = "NO.${p.codeNo}  ${p.name}",
-                            subtitle = "현재고 ${p.current} · 안전 ${p.safetyStock} · 생산 ${p.produced} · 완성품투입 ${p.consumed}",
-                            onClick = { onProduct(p.id) }
-                        )
-                    }
-                }
-                val alerts = ws.materials.filter { it.status != StockStatus.OK }
-                if (alerts.isNotEmpty()) {
-                    item { SectionTitle("자재 안전재고 경보") }
-                    items(alerts, key = { it.id }) { m ->
-                        AppListCard(
-                            title = "NO.${m.codeNo}  ${m.name}",
-                            subtitle = "현재고 ${formatQty(m.current)} ${m.unit} · 안전 ${formatQty(m.safetyStock)} · 리드타임 ${m.leadTimeDays}일",
-                            onClick = { onMaterial(m.id) },
-                            trailing = { StatusChip(m.status) }
-                        )
                     }
                 }
                 val need = ws.required.filter { it.shortage > 0 }

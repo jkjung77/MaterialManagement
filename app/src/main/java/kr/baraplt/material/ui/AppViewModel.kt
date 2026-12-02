@@ -168,7 +168,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repo.observeProducts(),
                 repo.observeFinished(),
                 repo.observeBom(),
-                repo.observeComposition()
+                combine(repo.observeComposition(), repo.observeSupport()) { _, _ -> Unit }
             ) { _, _, _, _, _ -> Unit },
             combine(
                 repo.observeMonthMovements(month),
@@ -180,8 +180,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             combine(
                 repo.observeFinishedOutput(month),
                 repo.observeProductOpenings(month),
-                repo.observeCloses()
-            ) { _, _, _ -> Unit }
+                repo.observeCloses(),
+                repo.observeSequenceShipments(month),
+                repo.observeSequenceScraps(month)
+            ) { _, _, _, _, _ -> Unit }
         ) { _, _, _ -> Unit }
             .conflate()
             .map { withContext(Dispatchers.Default) { repo.buildWorkspace(month) } }
@@ -553,6 +555,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         plan: Int?,
         photo: ItemPhotoEdit? = null,
         opening: Int? = null,
+        sequenceOpening: Int? = null,
         onDone: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -578,7 +581,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (plan != null) repo.setProductPlan(id, uiState.value.month, plan)
-            if (opening != null) repo.setProductOpening(id, uiState.value.month, opening)
+            if (opening != null || sequenceOpening != null) {
+                repo.setProductOpening(
+                    id,
+                    uiState.value.month,
+                    opening ?: uiState.value.workspace?.products?.firstOrNull { it.id == id }?.opening ?: 0,
+                    sequenceOpening
+                )
+            }
             settings.markMastersDirty()
             if (photo != null) applyItemPhoto(photo)
             show("단품을 저장했습니다")
@@ -612,7 +622,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveFinished(item: FinishedGoodEntity, lines: List<Pair<Long, Int>>, plan: Int?, onDone: (Boolean) -> Unit = {}) {
+    fun saveFinished(
+        item: FinishedGoodEntity,
+        lines: List<Pair<Long, Int>>,
+        plan: Int?,
+        support: List<Pair<Long, Int>> = emptyList(),
+        onDone: (Boolean) -> Unit = {}
+    ) {
         viewModelScope.launch {
             if (!uiState.value.canEditMasters) {
                 show(NO_MASTERS)
@@ -624,13 +640,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
+            if (support.size > 30) {
+                show("단품지원은 30개까지입니다")
+                onDone(false)
+                return@launch
+            }
             val taken = uiState.value.workspace?.finished?.firstOrNull { it.codeNo == item.codeNo && it.id != item.id }
             if (taken != null) {
                 show("완제품번호 ${item.codeNo}은(는) 이미 「${taken.name}」이 쓰고 있습니다")
                 onDone(false)
                 return@launch
             }
-            val id = runCatching { repo.saveFinished(item, lines) }.getOrElse {
+            val id = runCatching { repo.saveFinished(item, lines, support) }.getOrElse {
                 show("완제품 저장 실패: ${it.message}")
                 onDone(false)
                 return@launch
@@ -658,7 +679,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val item = state.workspace?.finished?.firstOrNull { it.id == finishedId }
             repo.setFinishedProduction(finishedId, date, qty)
             settings.enqueue(SyncCoordinator.finishedProduction(finishedId, date, qty, item?.codeNo ?: 0))
-            show(if (qty > 0) "완성품 실적을 저장했습니다. 구성 단품 재고가 빠집니다" else "완성품 실적을 지웠습니다")
+            show(if (qty > 0) "완성품 실적을 저장했습니다. 서열 단품 재고가 빠집니다" else "완성품 실적을 지웠습니다")
+            syncAfterChange()
+        }
+    }
+
+    fun setSequenceShipment(productId: Long, day: Int, qty: Int) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
+            if (state.closed) {
+                show("마감된 달은 실적을 수정하지 않습니다")
+                return@launch
+            }
+            val date = "%s-%02d".format(state.month.value, day)
+            val product = state.workspace?.products?.firstOrNull { it.id == productId }
+            repo.setSequenceShipment(productId, date, qty)
+            settings.enqueue(SyncCoordinator.sequenceShipment(productId, date, qty, product?.codeNo ?: 0))
+            show(if (qty > 0) "단품출고(서열)를 저장했습니다. 사내 재고에서 서열로 옮깁니다" else "단품출고를 지웠습니다")
+            syncAfterChange()
+        }
+    }
+
+    fun setSequenceScrap(productId: Long, day: Int, qty: Int, note: String) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
+            if (state.closed) {
+                show("마감된 달은 실적을 수정하지 않습니다")
+                return@launch
+            }
+            val date = "%s-%02d".format(state.month.value, day)
+            val product = state.workspace?.products?.firstOrNull { it.id == productId }
+            repo.setSequenceScrap(productId, date, qty, note)
+            settings.enqueue(SyncCoordinator.sequenceScrap(productId, date, qty, note, product?.codeNo ?: 0))
+            show(if (qty > 0) "서열 폐기/불량을 저장했습니다. 자재와는 연결되지 않습니다" else "서열 폐기를 지웠습니다")
             syncAfterChange()
         }
     }

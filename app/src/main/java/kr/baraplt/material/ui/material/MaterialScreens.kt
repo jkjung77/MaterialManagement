@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
@@ -447,14 +448,20 @@ fun MovementScreen(
         }
     }
     val selected = materials.firstOrNull { it.id == materialId }
+    val listState = rememberLazyListState()
     val scan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, materials, { it.barcode }, { it.codeNo })
         materialQuery = code
         if (hit != null) materialId = hit.id else vm.show("바코드 $code 자재를 찾지 못했습니다")
     }
+    LaunchedEffect(materialId) {
+        listState.animateScrollToItem(0)
+    }
+    val shown = materials.filter { ItemMatch.matches(it.codeNo, it.name, materialQuery, it.barcode) }
     AppScreenScaffold(title = if (typeName == "INBOUND") "자재 입고" else "폐기 / 반출", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { LockedBanner(state.closed) }
@@ -467,29 +474,7 @@ fun MovementScreen(
                     }
                 }
             }
-            item { SectionTitle("자재 선택") }
             item { AppSearchField(materialQuery, { materialQuery = it }, "자재명 / 번호 / 바코드", onScan = scan) }
-            val shown = materials.filter { ItemMatch.matches(it.codeNo, it.name, materialQuery, it.barcode) }
-            if (materials.isEmpty()) {
-                item {
-                    Text(
-                        "등록된 자재가 없습니다. 자재 탭에서 품목을 먼저 등록하세요.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-            if (shown.isEmpty() && materials.isNotEmpty()) {
-                item { Text("찾는 자재가 없습니다.", style = MaterialTheme.typography.bodyMedium) }
-            }
-            items(shown, key = { it.id }) { m ->
-                AppCard(onClick = { materialId = m.id }) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("NO.${m.codeNo}  ${m.name}", style = MaterialTheme.typography.titleSmall)
-                        if (m.id == materialId) Text("선택됨", color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
             if (selected != null) {
                 item {
                     Text(
@@ -519,6 +504,30 @@ fun MovementScreen(
                         }
                     }
                 }, enabled = state.canEditOps && !saving)
+            }
+            item { SectionTitle("자재 선택") }
+            if (materials.isEmpty()) {
+                item {
+                    Text(
+                        "등록된 자재가 없습니다. 자재 탭에서 품목을 먼저 등록하세요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            if (shown.isEmpty() && materials.isNotEmpty()) {
+                item { Text("찾는 자재가 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+            }
+            items(shown, key = { it.id }) { m ->
+                AppCard(onClick = {
+                    materialId = m.id
+                    materialQuery = ""
+                }) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("NO.${m.codeNo}  ${m.name}", style = MaterialTheme.typography.titleSmall)
+                        if (m.id == materialId) Text("선택됨", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         }
     }

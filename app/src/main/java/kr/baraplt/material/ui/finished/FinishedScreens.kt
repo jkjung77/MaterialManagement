@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kr.baraplt.material.data.entity.FinishedGoodEntity
+import kr.baraplt.material.domain.BarcodeLookup
 import kr.baraplt.material.domain.ItemMatch
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.formatMoney
@@ -49,6 +50,7 @@ import kr.baraplt.material.ui.components.NumberField
 import kr.baraplt.material.ui.components.PrimaryButton
 import kr.baraplt.material.ui.components.SectionTitle
 import kr.baraplt.material.ui.components.TextFieldPlain
+import kr.baraplt.material.ui.components.rememberBarcodeScan
 import kr.baraplt.material.ui.components.rememberMastersGuard
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +81,7 @@ fun FinishedListScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Text(
-                "이름을 누르면 구성 단품과 월계획을 넣고 고칩니다. 완성품 실적을 넣으면 구성 단품 재고가 빠집니다.",
+                "이름을 누르면 구성 단품·단품지원·월계획을 넣고 고칩니다. 완성품 실적을 넣으면 서열 단품 재고가 빠집니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
             )
@@ -123,8 +125,38 @@ fun FinishedEditScreen(
     val selected = remember {
         mutableStateListOf<Long>().also { it.addAll(existing?.productIds.orEmpty()) }
     }
+    val supportSelected = remember {
+        mutableStateListOf<Long>().also { it.addAll(existing?.supportIds.orEmpty()) }
+    }
+    var supportQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val guard = rememberMastersGuard(state, vm)
+    val addScan = rememberBarcodeScan(onError = vm::show) { code ->
+        val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
+        if (hit != null) {
+            if (hit.id !in selected) {
+                if (selected.size < 30) selected.add(hit.id)
+                else vm.show("구성 단품은 30개까지입니다")
+            }
+            productQuery = ""
+        } else {
+            productQuery = code
+            vm.show("바코드 $code 단품을 찾지 못했습니다")
+        }
+    }
+    val supportScan = rememberBarcodeScan(onError = vm::show) { code ->
+        val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
+        if (hit != null) {
+            if (hit.id !in supportSelected) {
+                if (supportSelected.size < 30) supportSelected.add(hit.id)
+                else vm.show("단품지원은 30개까지입니다")
+            }
+            supportQuery = ""
+        } else {
+            supportQuery = code
+            vm.show("바코드 $code 단품을 찾지 못했습니다")
+        }
+    }
     LaunchedEffect(existingId) {
         if (existing == null && code.isEmpty()) code = vm.nextFinishedNo().toString()
     }
@@ -139,23 +171,98 @@ fun FinishedEditScreen(
             item { NumberField(price, { price = it }, "완제품 판매단가", suffix = "원") }
             item { NumberField(plan, { plan = it }, "이달 월 생산계획") }
             item { SectionTitle("구성 단품 (최대 30) · 선택 ${selected.size}") }
-            item { AppSearchField(productQuery, { productQuery = it }, "단품명 / 번호 / 바코드") }
-            val shown = products.filter { ItemMatch.matches(it.codeNo, it.name, productQuery, it.barcode) }
-            if (shown.isEmpty()) {
-                item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+            item {
+                Text(
+                    "고른 구성 단품만 보입니다. 빼려면 누르세요. 더하려면 아래에서 찾거나 바코드를 찍습니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            items(shown, key = { it.id }) { p ->
-                val on = p.id in selected
+            items(selected.toList(), key = { "sel-$it" }) { id ->
+                val p = products.firstOrNull { it.id == id }
                 FilterChip(
-                    selected = on,
-                    onClick = {
-                        if (on) selected.remove(p.id)
-                        else if (selected.size < 30) selected.add(p.id)
-                        else vm.show("구성 단품은 30개까지입니다")
-                    },
-                    label = { Text("NO.${p.codeNo} ${p.name}") },
+                    selected = true,
+                    onClick = { selected.remove(id) },
+                    label = { Text(if (p != null) "NO.${p.codeNo} ${p.name}" else "단품 $id") },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+            item {
+                AppSearchField(
+                    productQuery,
+                    { productQuery = it },
+                    "단품명 / 번호 / 바코드",
+                    onScan = addScan
+                )
+            }
+            if (productQuery.isBlank()) {
+                item { Text("단품명·번호·바코드로 찾아 추가합니다.", style = MaterialTheme.typography.bodyMedium) }
+            } else {
+                val shown = products.filter {
+                    it.id !in selected && ItemMatch.matches(it.codeNo, it.name, productQuery, it.barcode)
+                }
+                if (shown.isEmpty()) {
+                    item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                }
+                items(shown, key = { it.id }) { p ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            if (selected.size < 30) {
+                                selected.add(p.id)
+                                productQuery = ""
+                            } else vm.show("구성 단품은 30개까지입니다")
+                        },
+                        label = { Text("NO.${p.codeNo} ${p.name}") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            item { SectionTitle("단품지원 (최대 30) · 선택 ${supportSelected.size}") }
+            item {
+                Text(
+                    "완성품 실적에 단품판매단가가 판매금액에 더해지고, 서열 재고에서 빠집니다. 빼려면 누르세요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            items(supportSelected.toList(), key = { "sup-$it" }) { id ->
+                val p = products.firstOrNull { it.id == id }
+                FilterChip(
+                    selected = true,
+                    onClick = { supportSelected.remove(id) },
+                    label = { Text(if (p != null) "NO.${p.codeNo} ${p.name}" else "단품 $id") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            item {
+                AppSearchField(
+                    supportQuery,
+                    { supportQuery = it },
+                    "단품지원 검색 / 바코드",
+                    onScan = supportScan
+                )
+            }
+            if (supportQuery.isNotBlank()) {
+                val shown = products.filter {
+                    it.id !in supportSelected && ItemMatch.matches(it.codeNo, it.name, supportQuery, it.barcode)
+                }
+                if (shown.isEmpty()) {
+                    item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                }
+                items(shown, key = { "supadd-${it.id}" }) { p ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            if (supportSelected.size < 30) {
+                                supportSelected.add(p.id)
+                                supportQuery = ""
+                            } else vm.show("단품지원은 30개까지입니다")
+                        },
+                        label = { Text("NO.${p.codeNo} ${p.name}") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             item {
                 PrimaryButton("저장", onClick = {
@@ -178,7 +285,11 @@ fun FinishedEditScreen(
                                 val idx = existing?.productIds?.indexOf(id) ?: -1
                                 id to if (idx >= 0) existing!!.qtyAt(idx) else 1
                             },
-                            parseNumber(plan)?.toInt()
+                            parseNumber(plan)?.toInt(),
+                            supportSelected.map { id ->
+                                val idx = existing?.supportIds?.indexOf(id) ?: -1
+                                id to if (idx >= 0) existing!!.supportQtyAt(idx) else 1
+                            }
                         ) { ok -> if (ok) onBack() else saving = false }
                     }
                 }, enabled = state.mastersReachable && !saving)

@@ -53,6 +53,7 @@ import kr.baraplt.material.ui.finished.FinishedEditScreen
 import kr.baraplt.material.ui.finished.FinishedListScreen
 import kr.baraplt.material.ui.finished.FinishedOutputScreen
 import kr.baraplt.material.ui.history.HistoryScreen
+import kr.baraplt.material.ui.home.AlertListScreen
 import kr.baraplt.material.ui.home.HomeScreen
 import kr.baraplt.material.ui.material.MaterialDetailScreen
 import kr.baraplt.material.ui.material.MaterialEditScreen
@@ -64,6 +65,8 @@ import kr.baraplt.material.ui.navigation.bottomDestinations
 import kr.baraplt.material.ui.product.ProductDetailScreen
 import kr.baraplt.material.ui.product.ProductEditScreen
 import kr.baraplt.material.ui.production.ProductionScreen
+import kr.baraplt.material.ui.sequence.SequenceScrapScreen
+import kr.baraplt.material.ui.sequence.SequenceShipScreen
 import kr.baraplt.material.ui.report.ReportScreen
 import kr.baraplt.material.ui.settings.MonthCloseScreen
 import kr.baraplt.material.ui.settings.MoreScreen
@@ -218,11 +221,12 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     onNextMonth = { vm.shiftMonth(1) },
                     onInbound = { nav.navigate(Routes.movement("INBOUND")) },
                     onProduction = { nav.navigate(Dest.Production.route) },
+                    onSequenceShip = { nav.navigate(Routes.SEQUENCE_SHIP) },
                     onFinishedOutput = { nav.navigate(Routes.FINISHED_OUTPUT) },
                     onScrap = { nav.navigate(Routes.movement("SCRAP")) },
                     onStocktake = { nav.navigate(Routes.STOCKTAKE) },
                     onMaterial = { nav.navigate(Routes.materialDetail(it)) },
-                    onProduct = { nav.navigate(Routes.productDetail(it)) },
+                    onAlert = { nav.navigate(Routes.alert(it)) },
                     onSync = { vm.syncNow() }
                 )
             }
@@ -254,6 +258,8 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     state = state,
                     onProducts = { nav.navigate(Routes.PRODUCTS) },
                     onFinished = { nav.navigate(Routes.FINISHED) },
+                    onSequenceShip = { nav.navigate(Routes.SEQUENCE_SHIP) },
+                    onSequenceScrap = { nav.navigate(Routes.SEQUENCE_SCRAP) },
                     onHistory = { nav.navigate(Routes.HISTORY) },
                     onStocktake = { nav.navigate(Routes.STOCKTAKE) },
                     onSettings = { nav.navigate(Routes.SETTINGS) },
@@ -366,6 +372,35 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     onBack = { nav.popBackStack() },
                     onPrevMonth = { vm.shiftMonth(-1) },
                     onNextMonth = { vm.shiftMonth(1) }
+                )
+            }
+            composable(Routes.SEQUENCE_SHIP) {
+                SequenceShipScreen(
+                    state = state,
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onPrevMonth = { vm.shiftMonth(-1) },
+                    onNextMonth = { vm.shiftMonth(1) }
+                )
+            }
+            composable(Routes.SEQUENCE_SCRAP) {
+                SequenceScrapScreen(
+                    state = state,
+                    onBack = { nav.popBackStack() },
+                    onPrevMonth = { vm.shiftMonth(-1) },
+                    onNextMonth = { vm.shiftMonth(1) }
+                )
+            }
+            composable(
+                Routes.ALERT,
+                arguments = listOf(navArgument("kind") { type = NavType.StringType })
+            ) { entry ->
+                AlertListScreen(
+                    state = state,
+                    kind = entry.arguments?.getString("kind").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onMaterial = { nav.navigate(Routes.materialDetail(it)) },
+                    onProduct = { nav.navigate(Routes.productDetail(it)) }
                 )
             }
             composable(Routes.HISTORY) { HistoryScreen(state, vm) { nav.popBackStack() } }

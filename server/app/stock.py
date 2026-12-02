@@ -28,6 +28,21 @@ def current_stock(opening, inbound, outbound, scrap, adjust, usage) -> float:
     return opening + inbound - outbound - scrap + adjust - usage
 
 
+def split_product_stock(
+    opening: int,
+    produced: int,
+    shipped: int,
+    sequence_opening: int,
+    finished_use: int,
+    sequence_scrap: int,
+) -> tuple[int, int]:
+    inhouse = opening + produced - shipped
+    sequence = sequence_opening + shipped - finished_use - sequence_scrap
+    if sequence >= 0:
+        return inhouse, sequence
+    return inhouse + sequence, 0
+
+
 def explode_usage(productions: dict[int, int], boms: dict[int, list[tuple[int, float]]]) -> dict[int, float]:
     usage: dict[int, float] = {}
     for product_id, qty in productions.items():

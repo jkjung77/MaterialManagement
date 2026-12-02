@@ -547,7 +547,8 @@ class SyncCoordinator(
             next.put(
                 when (item.optString("kind")) {
                     "movement", "delete_movement" -> PendingSyncIds.enrichMovement(item, idToCode, codeToId)
-                    "production" -> PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
+                    "production", "sequence_shipment", "sequence_scrap" ->
+                        PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
                     else -> item
                 }
             )
@@ -563,6 +564,8 @@ class SyncCoordinator(
         val deletedFin = JSONArray()
         val production = JSONArray()
         val finishedOutput = JSONArray()
+        val sequenceShipments = JSONArray()
+        val sequenceScraps = JSONArray()
         val bundle = db().exportBundle()
         val idToCode = bundle.materials.associate { it.id to it.codeNo }
         val codeToId = bundle.materials.associate { it.codeNo to it.id }
@@ -577,6 +580,8 @@ class SyncCoordinator(
                 "delete_finished" -> deletedFin.put(item)
                 "production" -> production.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
                 "finished_production" -> finishedOutput.put(item)
+                "sequence_shipment" -> sequenceShipments.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
+                "sequence_scrap" -> sequenceScraps.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
             }
         }
         if (finishedOutput.length() > 0) body.put("finishedProduction", finishedOutput)
@@ -585,6 +590,8 @@ class SyncCoordinator(
         if (deletedFin.length() > 0) body.put("deletedFinished", deletedFin)
         if (movements.length() > 0) body.put("movements", movements)
         if (production.length() > 0) body.put("production", production)
+        if (sequenceShipments.length() > 0) body.put("sequenceShipments", sequenceShipments)
+        if (sequenceScraps.length() > 0) body.put("sequenceScraps", sequenceScraps)
         if (includeMasters) {
             val bundle = JSONObject(BackupIo.toJson(db().exportBundle()))
             body.put("materials", bundle.optJSONArray("materials") ?: JSONArray())
@@ -592,6 +599,7 @@ class SyncCoordinator(
             body.put("bom", bundle.optJSONArray("bom") ?: JSONArray())
             body.put("finished", bundle.optJSONArray("finished") ?: JSONArray())
             body.put("composition", bundle.optJSONArray("composition") ?: JSONArray())
+            body.put("finishedSupport", bundle.optJSONArray("finishedSupport") ?: JSONArray())
             body.put("openings", bundle.optJSONArray("openings") ?: JSONArray())
             body.put("productPlans", bundle.optJSONArray("productPlans") ?: JSONArray())
             body.put("monthlyPlans", bundle.optJSONArray("monthlyPlans") ?: JSONArray())
@@ -640,6 +648,8 @@ class SyncCoordinator(
             "movement",
             "production",
             "finished_production",
+            "sequence_shipment",
+            "sequence_scrap",
             "delete_movement",
             "delete_material",
             "delete_product",
@@ -720,6 +730,23 @@ class SyncCoordinator(
             .put("codeNo", codeNo)
             .put("workDate", workDate)
             .put("qty", qty)
+
+        fun sequenceShipment(productId: Long, workDate: String, qty: Int, codeNo: Int = 0) = JSONObject()
+            .put("kind", "sequence_shipment")
+            .put("clientUid", UUID.randomUUID().toString())
+            .put("productId", productId)
+            .put("codeNo", codeNo)
+            .put("workDate", workDate)
+            .put("qty", qty)
+
+        fun sequenceScrap(productId: Long, workDate: String, qty: Int, note: String, codeNo: Int = 0) = JSONObject()
+            .put("kind", "sequence_scrap")
+            .put("clientUid", UUID.randomUUID().toString())
+            .put("productId", productId)
+            .put("codeNo", codeNo)
+            .put("workDate", workDate)
+            .put("qty", qty)
+            .put("note", note)
 
         fun stocktake(
             yearMonth: String,

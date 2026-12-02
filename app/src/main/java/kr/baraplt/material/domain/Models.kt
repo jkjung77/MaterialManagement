@@ -99,6 +99,10 @@ data class MaterialSnapshot(
         }
 }
 
+data class ProductStockSplit(val inhouse: Int, val sequence: Int) {
+    val total: Int get() = inhouse + sequence
+}
+
 data class ProductSnapshot(
     val id: Long,
     val codeNo: Int,
@@ -112,14 +116,27 @@ data class ProductSnapshot(
     val finishedRefNote: String = "",
     val safetyStock: Int = 0,
     val opening: Int = 0,
-    val consumed: Int = 0
+    val consumed: Int = 0,
+    val supportUse: Int = 0,
+    val shipped: Int = 0,
+    val sequenceOpening: Int = 0,
+    val sequenceScrap: Int = 0
 ) {
-    val current: Int get() = opening + produced - consumed
-    val stockLow: Boolean get() = safetyStock > 0 && current <= safetyStock
+    private val split: ProductStockSplit
+        get() = StockCalculator.splitProductStock(
+            opening, produced, shipped, sequenceOpening, consumed, sequenceScrap
+        )
+    val inhouse: Int get() = split.inhouse
+    val sequence: Int get() = split.sequence
+    val current: Int get() = split.total
+    val stockLow: Boolean get() = safetyStock > 0 && inhouse <= safetyStock
+    val sequenceLow: Boolean get() = safetyStock > 0 && sequence <= safetyStock && (sequenceOpening > 0 || shipped > 0)
+    val sequenceScrapCost: Double get() = sellPrice * sequenceScrap
     val materialCost: Double get() = bom.sumOf { it.lineCost }
     val materialRatio: Double get() = if (sellPrice <= 0) 0.0 else materialCost / sellPrice
     val usageAmount: Double get() = materialCost * produced
     val salesAmount: Double get() = sellPrice * produced
+    val stockAmount: Double get() = sellPrice * current
     val finishedRefLabel: String
         get() = if (finishedRefQty <= 0) "" else {
             val note = if (finishedRefNote.isBlank()) "" else " ($finishedRefNote)"
@@ -137,11 +154,16 @@ data class FinishedSnapshot(
     val monthPlan: Int,
     val materialCost: Double,
     val productQtys: List<Int> = emptyList(),
-    val produced: Int = 0
+    val produced: Int = 0,
+    val supportIds: List<Long> = emptyList(),
+    val supportNames: List<String> = emptyList(),
+    val supportQtys: List<Int> = emptyList(),
+    val supportSales: Double = 0.0
 ) {
     val materialRatio: Double get() = if (sellPrice <= 0) 0.0 else materialCost / sellPrice
-    val salesAmount: Double get() = sellPrice * produced
+    val salesAmount: Double get() = sellPrice * produced + supportSales
     fun qtyAt(index: Int): Int = productQtys.getOrNull(index)?.coerceAtLeast(1) ?: 1
+    fun supportQtyAt(index: Int): Int = supportQtys.getOrNull(index)?.coerceAtLeast(1) ?: 1
 }
 
 data class MonthReport(
@@ -154,7 +176,9 @@ data class MonthReport(
     val inboundQty: Double,
     val stockAmount: Double = 0.0,
     val finishedSalesAmount: Double = 0.0,
-    val finishedProducedQty: Int = 0
+    val finishedProducedQty: Int = 0,
+    val productStockAmount: Double = 0.0,
+    val sequenceScrapCost: Double = 0.0
 ) {
     val materialRatio: Double get() = if (salesAmount <= 0) 0.0 else usageAmount / salesAmount
     val grade: String

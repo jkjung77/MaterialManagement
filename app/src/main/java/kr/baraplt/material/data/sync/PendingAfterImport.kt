@@ -40,7 +40,8 @@ object PendingAfterImport {
     }
 
     fun shouldKeepAfterImport(kind: String): Boolean =
-        kind != "movement" && kind != "production" && kind != "finished_production"
+        kind != "movement" && kind != "production" && kind != "finished_production" &&
+            kind != "sequence_shipment" && kind != "sequence_scrap"
 
     fun alreadyOnServer(pending: MovementKey, server: List<MovementKey>): Boolean =
         server.any { sameMovement(pending, it) }
@@ -152,6 +153,9 @@ object PendingAfterImport {
         data.put("openings", filterBy(data.optJSONArray("openings"), "materialId", matIds))
         data.put("productOpenings", filterBy(data.optJSONArray("productOpenings"), "productId", prodIds))
         data.put("finishedProduction", filterBy(data.optJSONArray("finishedProduction"), "finishedGoodId", finIds))
+        data.put("sequenceShipments", filterBy(data.optJSONArray("sequenceShipments"), "productId", prodIds))
+        data.put("sequenceScraps", filterBy(data.optJSONArray("sequenceScraps"), "productId", prodIds))
+        data.put("finishedSupport", filterBy(filterBy(data.optJSONArray("finishedSupport"), "finishedGoodId", finIds), "productId", prodIds))
         return data
     }
 
@@ -255,7 +259,7 @@ object PendingAfterImport {
         return next
     }
 
-    private val SENT_KINDS = setOf("movement", "production", "finished_production")
+    private val SENT_KINDS = setOf("movement", "production", "finished_production", "sequence_shipment", "sequence_scrap")
 
     /** 서버가 내용 때문에 거절한 항목. 다시 보내도 같으므로 대기열에서 뺀다. */
     fun invalid(rejected: JSONArray): JSONArray {

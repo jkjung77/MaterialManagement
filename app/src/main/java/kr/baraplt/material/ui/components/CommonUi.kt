@@ -141,9 +141,15 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun KpiTile(title: String, value: String, caption: String? = null, modifier: Modifier = Modifier) {
+fun KpiTile(
+    title: String,
+    value: String,
+    caption: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
     ElevatedCard(
-        modifier = modifier,
+        modifier = modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         colors = CardDefaults.elevatedCardColors()
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -186,6 +192,8 @@ fun AppSearchField(
     modifier: Modifier = Modifier,
     onScan: (() -> Unit)? = null
 ) {
+    val fillScan = rememberBarcodeScan { onQueryChange(it) }
+    val scan = onScan ?: fillScan
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -193,11 +201,9 @@ fun AppSearchField(
         singleLine = true,
         placeholder = { Text(placeholder) },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        trailingIcon = onScan?.let { scan ->
-            {
-                IconButton(onClick = scan) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = "바코드 스캔")
-                }
+        trailingIcon = {
+            IconButton(onClick = scan) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = "바코드 스캔")
             }
         }
     )

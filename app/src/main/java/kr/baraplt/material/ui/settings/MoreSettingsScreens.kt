@@ -59,6 +59,8 @@ fun MoreScreen(
     state: AppUiState,
         onProducts: () -> Unit,
         onFinished: () -> Unit,
+        onSequenceShip: () -> Unit = {},
+        onSequenceScrap: () -> Unit = {},
     onHistory: () -> Unit,
     onStocktake: () -> Unit,
     onSettings: () -> Unit,
@@ -75,10 +77,16 @@ fun MoreScreen(
                 MenuRow("단품 기초정보", "단품 등록, BOM(US), 판매단가", onProducts)
             }
             item {
-                MenuRow("완제품 · 월계획", "구성, 월계획, 완성품 일일 실적", onFinished)
+                MenuRow("완제품 · 월계획", "구성, 단품지원, 월계획, 완성품 일일 실적", onFinished)
             }
             item {
-                MenuRow("입출고 이력", "입고 / 반출 / 폐기 / 재고조정", onHistory)
+                MenuRow("단품출고(서열)", "사내 단품을 서열창고로 입고", onSequenceShip)
+            }
+            item {
+                MenuRow("일자별 서열폐기/불량", "서열 단품별 불량 합계, 소손금액", onSequenceScrap)
+            }
+            item {
+                MenuRow("자재입출고 이력", "입고 / 반출 / 폐기 / 재고조정", onHistory)
             }
             item {
                 MenuRow("재고조사", "실사 후 차이 조정 · 승인", onStocktake)
@@ -525,7 +533,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.41 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.45 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

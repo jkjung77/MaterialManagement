@@ -101,7 +101,7 @@ fun ProductListScreen(
                     title = "NO.${p.codeNo}  ${p.name}",
                     subtitle = listOfNotNull(
                         "이달 ${p.produced} / 계획 ${p.monthPlan}",
-                        "현재고 ${p.current}",
+                        "사내 ${p.inhouse} · 서열 ${p.sequence}",
                         p.finishedRefLabel.takeIf { it.isNotBlank() },
                         "자재비 ${formatMoney(p.materialCost)}원 · ${formatPct(p.materialRatio)}"
                     ).joinToString(" · "),
@@ -147,9 +147,15 @@ fun ProductDetailScreen(
                         KeyValue("완제품 참고", "${p.finishedRefQty} (${p.finishedRefNote})")
                     }
                     KeyValue("이달 실적", p.produced.toString())
-                    KeyValue("시작재고", p.opening.toString())
-                    KeyValue("완성품 투입", p.consumed.toString())
-                    KeyValue("현재고", p.current.toString())
+                    KeyValue("사내 시작재고", p.opening.toString())
+                    KeyValue("서열 시작재고", p.sequenceOpening.toString())
+                    KeyValue("단품출고(서열)", p.shipped.toString())
+                    KeyValue("완성품 투입", (p.consumed - p.supportUse).toString())
+                    KeyValue("단품지원", p.supportUse.toString())
+                    KeyValue("서열 폐기", p.sequenceScrap.toString())
+                    KeyValue("사내 현재고", p.inhouse.toString())
+                    KeyValue("서열 현재고", p.sequence.toString())
+                    KeyValue("단품 합계", p.current.toString())
                     KeyValue("안전재고", if (p.safetyStock > 0) p.safetyStock.toString() else "-")
                     KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
                 }
@@ -219,6 +225,7 @@ fun ProductEditScreen(
     var plan by remember { mutableStateOf(existing?.monthPlan?.takeIf { it > 0 }?.toString().orEmpty()) }
     var safety by remember { mutableStateOf(source?.safetyStock?.takeIf { it > 0 }?.toString().orEmpty()) }
     var opening by remember { mutableStateOf(existing?.opening?.takeIf { it != 0 }?.toString().orEmpty()) }
+    var sequenceOpening by remember { mutableStateOf(existing?.sequenceOpening?.takeIf { it != 0 }?.toString().orEmpty()) }
     var pendingPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var photoRemoved by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -261,7 +268,8 @@ fun ProductEditScreen(
             item { NumberField(price, { price = it }, "단품판매단가", suffix = "원") }
             item { NumberField(plan, { plan = it }, "이달 생산계획") }
             item { NumberField(safety, { safety = it }, "안전재고") }
-            item { NumberField(opening, { opening = it }, "이달 시작재고") }
+            item { NumberField(opening, { opening = it }, "이달 사내 시작재고") }
+            item { NumberField(sequenceOpening, { sequenceOpening = it }, "이달 서열 시작재고") }
             item {
                 ItemPhotoEditor(
                     workspaceId = state.workspaceId,
@@ -291,7 +299,7 @@ fun ProductEditScreen(
                     if (chosen != null) {
                         Text("선택: NO.${chosen.codeNo}  ${chosen.name}", style = MaterialTheme.typography.titleSmall)
                     }
-                    TextFieldPlain(row.query, { bom[index] = row.copy(query = it) }, "자재검색 (번호 또는 품명)")
+                    AppSearchField(row.query, { bom[index] = row.copy(query = it) }, "자재검색 (번호 또는 품명)")
                     val found = if (row.query.isBlank()) {
                         emptyList()
                     } else {
@@ -351,7 +359,8 @@ fun ProductEditScreen(
                                 lines,
                                 parseNumber(plan)?.toInt(),
                                 photo = ItemPhotoEdit("product", existing?.codeNo, no, pendingPhoto, photoRemoved),
-                                opening = parseNumber(opening)?.toInt()
+                                opening = parseNumber(opening)?.toInt(),
+                                sequenceOpening = parseNumber(sequenceOpening)?.toInt()
                             ) { ok -> if (ok) onBack() else saving = false }
                         }
                     }

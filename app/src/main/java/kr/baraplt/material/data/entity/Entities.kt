@@ -64,7 +64,8 @@ data class ProductOpeningEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val productId: Long,
     val yearMonth: String,
-    val qty: Int
+    val qty: Int,
+    val sequenceQty: Int = 0
 )
 
 @Entity(
@@ -150,4 +151,39 @@ data class MonthCloseEntity(
     @PrimaryKey val yearMonth: String,
     val closedAt: Long,
     val closedBy: String
+)
+
+@Entity(
+    tableName = "sequence_shipments",
+    indices = [Index(value = ["productId", "workDate"], unique = true)]
+)
+data class SequenceShipmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val productId: Long,
+    val workDate: String,
+    val qty: Int
+)
+
+@Entity(
+    tableName = "sequence_scraps",
+    indices = [Index(value = ["productId", "workDate"], unique = true)]
+)
+data class SequenceScrapEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val productId: Long,
+    val workDate: String,
+    val qty: Int,
+    val note: String = ""
+)
+
+@Entity(
+    tableName = "finished_support",
+    indices = [Index(value = ["finishedGoodId", "productId"], unique = true)]
+)
+data class FinishedSupportEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val finishedGoodId: Long,
+    val productId: Long,
+    val sortOrder: Int = 0,
+    val qty: Int = 1
 )

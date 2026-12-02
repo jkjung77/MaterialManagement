@@ -11,6 +11,9 @@ import kr.baraplt.material.data.entity.FinishedCompositionEntity
 import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.data.entity.FinishedProductionEntity
 import kr.baraplt.material.data.entity.ProductOpeningEntity
+import kr.baraplt.material.data.entity.SequenceShipmentEntity
+import kr.baraplt.material.data.entity.SequenceScrapEntity
+import kr.baraplt.material.data.entity.FinishedSupportEntity
 import kr.baraplt.material.data.entity.MaterialEntity
 import kr.baraplt.material.data.entity.MonthCloseEntity
 import kr.baraplt.material.data.entity.MonthlyPlanEntity
@@ -50,6 +53,9 @@ class AppRepository(private val db: AppDatabase) {
     fun observeProductOpenings(month: YearMonthKey) = db.productOpenings().observeMonth(month.value)
     fun observeOpenings(month: YearMonthKey) = db.openings().observeMonth(month.value)
     fun observeProductPlans(month: YearMonthKey) = db.productPlans().observeMonth(month.value)
+    fun observeSequenceShipments(month: YearMonthKey) = db.sequenceShipments().observeMonth(month.value)
+    fun observeSequenceScraps(month: YearMonthKey) = db.sequenceScraps().observeMonth(month.value)
+    fun observeSupport() = db.support().observeAll()
 
     suspend fun buildWorkspace(month: YearMonthKey): Workspace {
         val materials = db.materials().getAll().filter { it.isActive }
@@ -64,11 +70,14 @@ class AppRepository(private val db: AppDatabase) {
         val finishedPlans = db.monthlyPlans().forMonth(month.value)
         val productOpenings = db.productOpenings().forMonth(month.value)
         val finishedOutput = db.finishedProduction().forMonth(month.value)
+        val support = db.support().getAll()
+        val sequenceShipments = db.sequenceShipments().forMonth(month.value)
+        val sequenceScraps = db.sequenceScraps().forMonth(month.value)
         val closed = db.closes().get(month.value) != null
         return assemble(
             month, materials, products, finished, bom, comps,
             prod, moves, openings, productPlans, finishedPlans, closed,
-            productOpenings, finishedOutput
+            productOpenings, finishedOutput, support, sequenceShipments, sequenceScraps
         )
     }
 
@@ -86,17 +95,31 @@ class AppRepository(private val db: AppDatabase) {
         finishedPlans: List<MonthlyPlanEntity>,
         closed: Boolean,
         productOpenings: List<ProductOpeningEntity>,
-        finishedOutput: List<FinishedProductionEntity>
+        finishedOutput: List<FinishedProductionEntity>,
+        support: List<FinishedSupportEntity> = emptyList(),
+        sequenceShipments: List<SequenceShipmentEntity> = emptyList(),
+        sequenceScraps: List<SequenceScrapEntity> = emptyList()
     ): Workspace {
         val openingMap = openings.associate { it.materialId to it.qty }
         val producedByProduct = production.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.qty } }
         val compByFinished = comps.groupBy { it.finishedGoodId }.mapValues { e -> e.value.sortedBy { it.sortOrder } }
+        val supportByFinished = support.groupBy { it.finishedGoodId }.mapValues { e -> e.value.sortedBy { it.sortOrder } }
         val finishedMade = finishedOutput.groupBy { it.finishedGoodId }.mapValues { e -> e.value.sumOf { it.qty } }
-        val usedByFinished = StockCalculator.productsUsedByFinished(
+        val supportUsed = StockCalculator.productsUsedByFinished(
             finishedMade,
-            compByFinished.mapValues { e -> e.value.map { it.productId to it.qty } }
+            supportByFinished.mapValues { e -> e.value.map { it.productId to it.qty } }
         )
+        val usedByFinished = StockCalculator.addCounts(
+            StockCalculator.productsUsedByFinished(
+                finishedMade,
+                compByFinished.mapValues { e -> e.value.map { it.productId to it.qty } }
+            ),
+            supportUsed
+        )
+        val shippedByProduct = sequenceShipments.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.qty } }
+        val scrapByProduct = sequenceScraps.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.qty } }
         val productOpeningMap = productOpenings.associate { it.productId to it.qty }
+        val sequenceOpeningMap = productOpenings.associate { it.productId to it.sequenceQty }
         val bomByProduct = bom.groupBy { it.productId }
         val usage = StockCalculator.explodeUsage(
             producedByProduct,
@@ -144,7 +167,11 @@ class AppRepository(private val db: AppDatabase) {
                 produced = producedByProduct[p.id] ?: 0,
                 safetyStock = p.safetyStock,
                 opening = productOpeningMap[p.id] ?: 0,
-                consumed = usedByFinished[p.id] ?: 0
+                consumed = usedByFinished[p.id] ?: 0,
+                supportUse = supportUsed[p.id] ?: 0,
+                shipped = shippedByProduct[p.id] ?: 0,
+                sequenceOpening = sequenceOpeningMap[p.id] ?: 0,
+                sequenceScrap = scrapByProduct[p.id] ?: 0
             )
         }
         val productById = productSnaps.associateBy { it.id }
@@ -153,6 +180,12 @@ class AppRepository(private val db: AppDatabase) {
             val ids = lines.map { it.productId }
             val names = ids.map { productById[it]?.name ?: "?" }
             val cost = lines.sumOf { (productById[it.productId]?.materialCost ?: 0.0) * it.qty.coerceAtLeast(1) }
+            val supportLines = supportByFinished[f.id].orEmpty()
+            val supportIds = supportLines.map { it.productId }
+            val made = finishedMade[f.id] ?: 0
+            val supportSales = supportLines.sumOf { line ->
+                (productById[line.productId]?.sellPrice ?: 0.0) * line.qty.coerceAtLeast(1) * made
+            }
             FinishedSnapshot(
                 id = f.id,
                 codeNo = f.codeNo,
@@ -163,7 +196,11 @@ class AppRepository(private val db: AppDatabase) {
                 monthPlan = finishedPlans.firstOrNull { it.finishedGoodId == f.id }?.qty ?: 0,
                 materialCost = cost,
                 productQtys = lines.map { it.qty.coerceAtLeast(1) },
-                produced = finishedMade[f.id] ?: 0
+                produced = made,
+                supportIds = supportIds,
+                supportNames = supportIds.map { productById[it]?.name ?: "?" },
+                supportQtys = supportLines.map { it.qty.coerceAtLeast(1) },
+                supportSales = supportSales
             )
         }
         val refs = FinishedPlanRollup.byProduct(finishedSnaps)
@@ -181,13 +218,15 @@ class AppRepository(private val db: AppDatabase) {
             inboundQty = materialSnaps.sumOf { it.inbound },
             stockAmount = materialSnaps.sumOf { it.current * it.unitPrice },
             finishedSalesAmount = finishedSnaps.sumOf { it.salesAmount },
-            finishedProducedQty = finishedSnaps.sumOf { it.produced }
+            finishedProducedQty = finishedSnaps.sumOf { it.produced },
+            productStockAmount = productSnaps.sumOf { it.stockAmount },
+            sequenceScrapCost = productSnaps.sumOf { it.sequenceScrapCost }
         )
         val required = StockCalculator.requiredFromPlans(
             finishedSnaps.associate { it.id to it.monthPlan },
             finishedSnaps.associate { f -> f.id to f.productIds.mapIndexed { i, pid -> pid to f.qtyAt(i) } },
             productSnaps.associate { it.id to it.bom.map { line -> line.materialId to line.usQty } },
-            productSnaps.associate { it.id to StockCalculator.productShortfall(it.current, it.safetyStock) },
+            productSnaps.associate { it.id to StockCalculator.productShortfall(it.inhouse, it.safetyStock) },
             productSnaps.associate { it.id to it.monthPlan }
         )
         val materialsWithNeed = materialSnaps.map { m -> m.copy(planNeed = required[m.id] ?: 0.0) }
@@ -209,7 +248,9 @@ class AppRepository(private val db: AppDatabase) {
             movements = movements,
             report = report,
             required = requiredList,
-            finishedOutput = finishedOutput
+            finishedOutput = finishedOutput,
+            sequenceShipments = sequenceShipments,
+            sequenceScraps = sequenceScraps
         )
     }
 
@@ -240,12 +281,17 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteProduct(id: Long): String? {
         val reason = ProductDeletePolicy.blockReason(
             db.production().countForProduct(id),
-            db.composition().countForProduct(id)
+            db.composition().countForProduct(id),
+            db.sequenceShipments().countForProduct(id),
+            db.sequenceScraps().countForProduct(id),
+            db.support().countForProduct(id)
         )
         if (reason != null) return reason
         db.bom().deleteForProduct(id)
         db.productPlans().deleteForProduct(id)
         db.productOpenings().deleteForProduct(id)
+        db.sequenceShipments().deleteForProduct(id)
+        db.sequenceScraps().deleteForProduct(id)
         db.products().deleteById(id)
         return null
     }
@@ -253,6 +299,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteFinished(id: Long): String? {
         if (db.finishedProduction().countForFinished(id) > 0) return "완성품 실적을 먼저 지우세요"
         db.composition().deleteForFinished(id)
+        db.support().deleteForFinished(id)
         db.monthlyPlans().deleteForFinished(id)
         db.finished().deleteById(id)
         return null
@@ -299,7 +346,11 @@ class AppRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun saveFinished(item: FinishedGoodEntity, lines: List<Pair<Long, Int>>): Long {
+    suspend fun saveFinished(
+        item: FinishedGoodEntity,
+        lines: List<Pair<Long, Int>>,
+        support: List<Pair<Long, Int>> = emptyList()
+    ): Long {
         val id = if (item.id == 0L) db.finished().insert(item) else {
             db.finished().update(item.copy(updatedAt = System.currentTimeMillis()))
             item.id
@@ -312,6 +363,14 @@ class AppRepository(private val db: AppDatabase) {
                 }
             )
         }
+        db.support().deleteForFinished(id)
+        if (support.isNotEmpty()) {
+            db.support().upsertAll(
+                support.mapIndexed { i, (pid, qty) ->
+                    FinishedSupportEntity(finishedGoodId = id, productId = pid, sortOrder = i, qty = qty.coerceAtLeast(1))
+                }
+            )
+        }
         return id
     }
 
@@ -320,8 +379,28 @@ class AppRepository(private val db: AppDatabase) {
         else db.finishedProduction().upsert(FinishedProductionEntity(finishedGoodId = finishedId, workDate = workDate, qty = qty))
     }
 
-    suspend fun setProductOpening(productId: Long, month: YearMonthKey, qty: Int) {
-        db.productOpenings().upsert(ProductOpeningEntity(productId = productId, yearMonth = month.value, qty = qty))
+    suspend fun setProductOpening(productId: Long, month: YearMonthKey, qty: Int, sequenceQty: Int? = null) {
+        val existing = db.productOpenings().forMonth(month.value).firstOrNull { it.productId == productId }
+        db.productOpenings().upsert(
+            ProductOpeningEntity(
+                productId = productId,
+                yearMonth = month.value,
+                qty = qty,
+                sequenceQty = sequenceQty ?: existing?.sequenceQty ?: 0
+            )
+        )
+    }
+
+    suspend fun setSequenceShipment(productId: Long, workDate: String, qty: Int) {
+        if (qty <= 0) db.sequenceShipments().delete(productId, workDate)
+        else db.sequenceShipments().upsert(SequenceShipmentEntity(productId = productId, workDate = workDate, qty = qty))
+    }
+
+    suspend fun setSequenceScrap(productId: Long, workDate: String, qty: Int, note: String) {
+        if (qty <= 0) db.sequenceScraps().delete(productId, workDate)
+        else db.sequenceScraps().upsert(
+            SequenceScrapEntity(productId = productId, workDate = workDate, qty = qty, note = note.trim())
+        )
     }
 
     suspend fun addMovement(item: StockMovementEntity) {
@@ -386,7 +465,12 @@ class AppRepository(private val db: AppDatabase) {
         }
         workspace.products.forEach { p ->
             db.productOpenings().upsert(
-                ProductOpeningEntity(productId = p.id, yearMonth = next.value, qty = p.current)
+                ProductOpeningEntity(
+                    productId = p.id,
+                    yearMonth = next.value,
+                    qty = p.inhouse,
+                    sequenceQty = p.sequence
+                )
             )
         }
         db.closes().upsert(
@@ -420,7 +504,10 @@ class AppRepository(private val db: AppDatabase) {
         monthlyPlans = db.monthlyPlans().getAll(),
         closes = db.closes().getAll(),
         productOpenings = db.productOpenings().getAll(),
-        finishedProduction = db.finishedProduction().getAll()
+        finishedProduction = db.finishedProduction().getAll(),
+        sequenceShipments = db.sequenceShipments().getAll(),
+        sequenceScraps = db.sequenceScraps().getAll(),
+        finishedSupport = db.support().getAll()
         )
     }
 
@@ -442,7 +529,8 @@ class AppRepository(private val db: AppDatabase) {
         val ALL_TABLES = listOf(
             "materials", "opening_stocks", "stock_movements", "products", "product_openings",
             "product_bom", "daily_production", "product_plans", "finished_goods",
-            "finished_composition", "finished_production", "monthly_plans", "month_closes"
+            "finished_composition", "finished_support", "finished_production", "monthly_plans",
+            "month_closes", "sequence_shipments", "sequence_scraps"
         )
     }
 
@@ -460,6 +548,9 @@ class AppRepository(private val db: AppDatabase) {
         bundle.closes.forEach { db.closes().upsert(it) }
         if (bundle.productOpenings.isNotEmpty()) db.productOpenings().upsertAll(bundle.productOpenings)
         if (bundle.finishedProduction.isNotEmpty()) db.finishedProduction().upsertAll(bundle.finishedProduction)
+        if (bundle.finishedSupport.isNotEmpty()) db.support().upsertAll(bundle.finishedSupport)
+        if (bundle.sequenceShipments.isNotEmpty()) db.sequenceShipments().upsertAll(bundle.sequenceShipments)
+        if (bundle.sequenceScraps.isNotEmpty()) db.sequenceScraps().upsertAll(bundle.sequenceScraps)
     }
 }
 
@@ -473,7 +564,9 @@ data class Workspace(
     val movements: List<StockMovementEntity>,
     val report: MonthReport,
     val required: List<RequiredMaterial>,
-    val finishedOutput: List<FinishedProductionEntity> = emptyList()
+    val finishedOutput: List<FinishedProductionEntity> = emptyList(),
+    val sequenceShipments: List<SequenceShipmentEntity> = emptyList(),
+    val sequenceScraps: List<SequenceScrapEntity> = emptyList()
 )
 
 data class Quintuple<A, B, C, D, E>(
@@ -497,5 +590,8 @@ data class BackupBundle(
     val monthlyPlans: List<MonthlyPlanEntity> = emptyList(),
     val closes: List<MonthCloseEntity> = emptyList(),
     val productOpenings: List<ProductOpeningEntity> = emptyList(),
-    val finishedProduction: List<FinishedProductionEntity> = emptyList()
+    val finishedProduction: List<FinishedProductionEntity> = emptyList(),
+    val sequenceShipments: List<SequenceShipmentEntity> = emptyList(),
+    val sequenceScraps: List<SequenceScrapEntity> = emptyList(),
+    val finishedSupport: List<FinishedSupportEntity> = emptyList()
 )

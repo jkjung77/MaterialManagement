@@ -21,6 +21,9 @@ import kr.baraplt.material.data.dao.ProductPlanDao
 import kr.baraplt.material.data.dao.ProductionDao
 import kr.baraplt.material.data.dao.FinishedProductionDao
 import kr.baraplt.material.data.dao.ProductOpeningDao
+import kr.baraplt.material.data.dao.SequenceShipmentDao
+import kr.baraplt.material.data.dao.SequenceScrapDao
+import kr.baraplt.material.data.dao.SupportDao
 import kr.baraplt.material.data.entity.DailyProductionEntity
 import kr.baraplt.material.data.entity.FinishedCompositionEntity
 import kr.baraplt.material.data.entity.FinishedGoodEntity
@@ -34,6 +37,9 @@ import kr.baraplt.material.data.entity.ProductBomEntity
 import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.entity.ProductPlanEntity
 import kr.baraplt.material.data.entity.StockMovementEntity
+import kr.baraplt.material.data.entity.SequenceShipmentEntity
+import kr.baraplt.material.data.entity.SequenceScrapEntity
+import kr.baraplt.material.data.entity.FinishedSupportEntity
 
 @Database(
     entities = [
@@ -49,9 +55,12 @@ import kr.baraplt.material.data.entity.StockMovementEntity
         MonthlyPlanEntity::class,
         MonthCloseEntity::class,
         ProductOpeningEntity::class,
-        FinishedProductionEntity::class
+        FinishedProductionEntity::class,
+        SequenceShipmentEntity::class,
+        SequenceScrapEntity::class,
+        FinishedSupportEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -68,14 +77,49 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun closes(): MonthCloseDao
     abstract fun productOpenings(): ProductOpeningDao
     abstract fun finishedProduction(): FinishedProductionDao
+    abstract fun sequenceShipments(): SequenceShipmentDao
+    abstract fun sequenceScraps(): SequenceScrapDao
+    abstract fun support(): SupportDao
 
     companion object {
         fun create(context: Context, workspaceId: String): AppDatabase {
             val fileName = resolveFileName(context, workspaceId)
             return Room.databaseBuilder(context, AppDatabase::class.java, fileName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE product_openings ADD COLUMN sequenceQty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_shipments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`productId` INTEGER NOT NULL, `workDate` TEXT NOT NULL, `qty` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_shipments_productId_workDate` " +
+                        "ON `sequence_shipments` (`productId`, `workDate`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_scraps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`productId` INTEGER NOT NULL, `workDate` TEXT NOT NULL, `qty` INTEGER NOT NULL, " +
+                        "`note` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_scraps_productId_workDate` " +
+                        "ON `sequence_scraps` (`productId`, `workDate`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `finished_support` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`finishedGoodId` INTEGER NOT NULL, `productId` INTEGER NOT NULL, " +
+                        "`sortOrder` INTEGER NOT NULL, `qty` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_finished_support_finishedGoodId_productId` " +
+                        "ON `finished_support` (`finishedGoodId`, `productId`)"
+                )
+            }
         }
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {

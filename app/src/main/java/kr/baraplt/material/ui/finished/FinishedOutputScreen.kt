@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,15 +60,19 @@ fun FinishedOutputScreen(
     var qtyText by remember { mutableStateOf("") }
     val item = finished.firstOrNull { it.id == finishedId }
     val days = state.month.dayCount()
+    val listState = rememberLazyListState()
     val qtyByDay = state.workspace?.finishedOutput
         ?.filter { it.finishedGoodId == finishedId }
         ?.associate { it.workDate.takeLast(2).toInt() to it.qty }
         .orEmpty()
+    LaunchedEffect(finishedId) {
+        listState.animateScrollToItem(0)
+    }
 
     AppScreenScaffold(title = "완성품 실적", onBack = onBack) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Text(
-                "날짜별 완성품 수량을 넣으면 구성 단품 재고가 빠집니다. 자재는 단품 생산실적을 넣을 때만 빠집니다.",
+                "날짜별 완성품 수량을 넣으면 구성 단품과 단품지원이 서열 재고에서 빠집니다. 자재는 단품 생산실적을 넣을 때만 빠집니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp)
@@ -78,24 +84,11 @@ fun FinishedOutputScreen(
             AppSearchField(query, { query = it }, "완성품명 / 번호 / 구성 단품")
             LazyColumn(
                 Modifier.weight(1f),
+                state = listState,
                 contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item { SectionTitle("완성품 선택") }
-                if (filtered.isEmpty()) {
-                    item { Text("찾는 완성품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
-                }
-                items(filtered, key = { it.id }) { f ->
-                    AppListCard(
-                        title = "NO.${f.codeNo}  ${f.name}",
-                        subtitle = "실적 ${f.produced} / 계획 ${f.monthPlan} · ${formatMoney(f.salesAmount)}원",
-                        onClick = { finishedId = f.id },
-                        trailing = {
-                            if (f.id == finishedId) Text("선택", color = MaterialTheme.colorScheme.primary)
-                        }
-                    )
-                }
-                if (item != null && filtered.any { it.id == item.id }) {
+                if (item != null) {
                     item {
                         AppCard {
                             Text(item.name, style = MaterialTheme.typography.titleLarge)
@@ -110,6 +103,23 @@ fun FinishedOutputScreen(
                             }
                         }
                     }
+                }
+                item { SectionTitle("완성품 선택") }
+                if (filtered.isEmpty()) {
+                    item { Text("찾는 완성품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                }
+                items(filtered, key = { it.id }) { f ->
+                    AppListCard(
+                        title = "NO.${f.codeNo}  ${f.name}",
+                        subtitle = "실적 ${f.produced} / 계획 ${f.monthPlan} · ${formatMoney(f.salesAmount)}원",
+                        onClick = {
+                            finishedId = f.id
+                            query = ""
+                        },
+                        trailing = {
+                            if (f.id == finishedId) Text("선택", color = MaterialTheme.colorScheme.primary)
+                        }
+                    )
                 }
             }
         }
@@ -129,7 +139,7 @@ fun FinishedOutputScreen(
                     } else {
                         NumberField(qtyText, { qtyText = it }, "완성품 수량")
                         Text(
-                            "저장하면 구성 단품이 빠집니다. 단품 재고가 모자라도 저장은 됩니다.",
+                            "저장하면 구성 단품과 단품지원이 서열에서 빠집니다. 재고가 모자라도 저장은 됩니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

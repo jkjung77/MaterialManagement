@@ -5,6 +5,9 @@ import kr.baraplt.material.data.entity.FinishedCompositionEntity
 import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.data.entity.FinishedProductionEntity
 import kr.baraplt.material.data.entity.ProductOpeningEntity
+import kr.baraplt.material.data.entity.SequenceShipmentEntity
+import kr.baraplt.material.data.entity.SequenceScrapEntity
+import kr.baraplt.material.data.entity.FinishedSupportEntity
 import kr.baraplt.material.data.entity.MaterialEntity
 import kr.baraplt.material.data.entity.MonthCloseEntity
 import kr.baraplt.material.data.entity.MonthlyPlanEntity
@@ -89,12 +92,36 @@ object BackupIo {
         })
         root.put("productOpenings", JSONArray().also { arr ->
             bundle.productOpenings.forEach {
-                arr.put(JSONObject().put("id", it.id).put("productId", it.productId).put("yearMonth", it.yearMonth).put("qty", it.qty))
+                arr.put(
+                    JSONObject().put("id", it.id).put("productId", it.productId)
+                        .put("yearMonth", it.yearMonth).put("qty", it.qty).put("sequenceQty", it.sequenceQty)
+                )
             }
         })
         root.put("finishedProduction", JSONArray().also { arr ->
             bundle.finishedProduction.forEach {
                 arr.put(JSONObject().put("id", it.id).put("finishedGoodId", it.finishedGoodId).put("workDate", it.workDate).put("qty", it.qty))
+            }
+        })
+        root.put("sequenceShipments", JSONArray().also { arr ->
+            bundle.sequenceShipments.forEach {
+                arr.put(JSONObject().put("id", it.id).put("productId", it.productId).put("workDate", it.workDate).put("qty", it.qty))
+            }
+        })
+        root.put("sequenceScraps", JSONArray().also { arr ->
+            bundle.sequenceScraps.forEach {
+                arr.put(
+                    JSONObject().put("id", it.id).put("productId", it.productId)
+                        .put("workDate", it.workDate).put("qty", it.qty).put("note", it.note)
+                )
+            }
+        })
+        root.put("finishedSupport", JSONArray().also { arr ->
+            bundle.finishedSupport.forEach {
+                arr.put(
+                    JSONObject().put("id", it.id).put("finishedGoodId", it.finishedGoodId)
+                        .put("productId", it.productId).put("sortOrder", it.sortOrder).put("qty", it.qty)
+                )
             }
         })
         return root.toString(2)
@@ -148,10 +175,28 @@ object BackupIo {
                 MonthCloseEntity(it.optString("yearMonth"), it.optLong("closedAt"), it.optString("closedBy"))
             },
             productOpenings = root.optJSONArray("productOpenings").orEmpty().map {
-                ProductOpeningEntity(it.optLong("id"), it.optLong("productId"), it.optString("yearMonth"), it.optInt("qty"))
+                ProductOpeningEntity(
+                    it.optLong("id"), it.optLong("productId"), it.optString("yearMonth"),
+                    it.optInt("qty"), it.optInt("sequenceQty")
+                )
             },
             finishedProduction = root.optJSONArray("finishedProduction").orEmpty().map {
                 FinishedProductionEntity(it.optLong("id"), it.optLong("finishedGoodId"), it.optString("workDate"), it.optInt("qty"))
+            },
+            sequenceShipments = root.optJSONArray("sequenceShipments").orEmpty().map {
+                SequenceShipmentEntity(it.optLong("id"), it.optLong("productId"), it.optString("workDate"), it.optInt("qty"))
+            },
+            sequenceScraps = root.optJSONArray("sequenceScraps").orEmpty().map {
+                SequenceScrapEntity(
+                    it.optLong("id"), it.optLong("productId"), it.optString("workDate"),
+                    it.optInt("qty"), it.optString("note")
+                )
+            },
+            finishedSupport = root.optJSONArray("finishedSupport").orEmpty().map {
+                FinishedSupportEntity(
+                    it.optLong("id"), it.optLong("finishedGoodId"), it.optLong("productId"),
+                    it.optInt("sortOrder"), it.optInt("qty", 1).coerceAtLeast(1)
+                )
             }
         )
     }

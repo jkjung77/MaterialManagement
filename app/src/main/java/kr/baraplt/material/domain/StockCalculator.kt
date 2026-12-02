@@ -46,6 +46,29 @@ object StockCalculator {
         return used
     }
 
+    fun addCounts(a: Map<Long, Int>, b: Map<Long, Int>): Map<Long, Int> {
+        if (b.isEmpty()) return a
+        if (a.isEmpty()) return b
+        val out = a.toMutableMap()
+        b.forEach { (id, qty) -> out[id] = (out[id] ?: 0) + qty }
+        return out
+    }
+
+    /** 서열이 부족하면 사내에서 충당해, 서열을 안 쓰던 기존 재고 숫자가 갑자기 안 바뀌게 한다. */
+    fun splitProductStock(
+        opening: Int,
+        produced: Int,
+        shipped: Int,
+        sequenceOpening: Int,
+        finishedUse: Int,
+        sequenceScrap: Int
+    ): ProductStockSplit {
+        val inhouse = opening + produced - shipped
+        val sequence = sequenceOpening + shipped - finishedUse - sequenceScrap
+        return if (sequence >= 0) ProductStockSplit(inhouse, sequence)
+        else ProductStockSplit(inhouse + sequence, 0)
+    }
+
     fun productShortfall(current: Int, safetyStock: Int): Int =
         if (safetyStock <= 0) 0 else (safetyStock - current).coerceAtLeast(0)
 

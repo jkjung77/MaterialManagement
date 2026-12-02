@@ -19,6 +19,9 @@ import kr.baraplt.material.data.entity.OpeningStockEntity
 import kr.baraplt.material.data.entity.ProductBomEntity
 import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.entity.ProductPlanEntity
+import kr.baraplt.material.data.entity.SequenceScrapEntity
+import kr.baraplt.material.data.entity.SequenceShipmentEntity
+import kr.baraplt.material.data.entity.FinishedSupportEntity
 import kr.baraplt.material.data.entity.StockMovementEntity
 
 @Dao
@@ -322,6 +325,81 @@ interface FinishedProductionDao {
 
     @Query("SELECT COUNT(*) FROM finished_production WHERE finishedGoodId = :finishedId")
     suspend fun countForFinished(finishedId: Long): Int
+}
+
+@Dao
+interface SequenceShipmentDao {
+    @Query("SELECT * FROM sequence_shipments WHERE workDate LIKE :prefix || '%' ORDER BY workDate")
+    fun observeMonth(prefix: String): Flow<List<SequenceShipmentEntity>>
+
+    @Query("SELECT * FROM sequence_shipments WHERE workDate LIKE :prefix || '%'")
+    suspend fun forMonth(prefix: String): List<SequenceShipmentEntity>
+
+    @Query("SELECT * FROM sequence_shipments")
+    suspend fun getAll(): List<SequenceShipmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SequenceShipmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequenceShipmentEntity>)
+
+    @Query("DELETE FROM sequence_shipments WHERE productId = :productId AND workDate = :workDate")
+    suspend fun delete(productId: Long, workDate: String)
+
+    @Query("DELETE FROM sequence_shipments WHERE productId = :productId")
+    suspend fun deleteForProduct(productId: Long)
+
+    @Query("SELECT COUNT(*) FROM sequence_shipments WHERE productId = :productId")
+    suspend fun countForProduct(productId: Long): Int
+}
+
+@Dao
+interface SequenceScrapDao {
+    @Query("SELECT * FROM sequence_scraps WHERE workDate LIKE :prefix || '%' ORDER BY workDate")
+    fun observeMonth(prefix: String): Flow<List<SequenceScrapEntity>>
+
+    @Query("SELECT * FROM sequence_scraps WHERE workDate LIKE :prefix || '%'")
+    suspend fun forMonth(prefix: String): List<SequenceScrapEntity>
+
+    @Query("SELECT * FROM sequence_scraps")
+    suspend fun getAll(): List<SequenceScrapEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SequenceScrapEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequenceScrapEntity>)
+
+    @Query("DELETE FROM sequence_scraps WHERE productId = :productId AND workDate = :workDate")
+    suspend fun delete(productId: Long, workDate: String)
+
+    @Query("DELETE FROM sequence_scraps WHERE productId = :productId")
+    suspend fun deleteForProduct(productId: Long)
+
+    @Query("SELECT COUNT(*) FROM sequence_scraps WHERE productId = :productId")
+    suspend fun countForProduct(productId: Long): Int
+}
+
+@Dao
+interface SupportDao {
+    @Query("SELECT * FROM finished_support ORDER BY finishedGoodId, sortOrder")
+    fun observeAll(): Flow<List<FinishedSupportEntity>>
+
+    @Query("SELECT * FROM finished_support")
+    suspend fun getAll(): List<FinishedSupportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<FinishedSupportEntity>)
+
+    @Query("DELETE FROM finished_support WHERE finishedGoodId = :finishedId")
+    suspend fun deleteForFinished(finishedId: Long)
+
+    @Query("DELETE FROM finished_support")
+    suspend fun clear()
+
+    @Query("SELECT COUNT(*) FROM finished_support WHERE productId = :productId")
+    suspend fun countForProduct(productId: Long): Int
 }
 
 @Dao

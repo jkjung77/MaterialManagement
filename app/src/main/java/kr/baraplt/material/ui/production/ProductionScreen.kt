@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +75,7 @@ fun ProductionScreen(
     }
     val days = state.month.dayCount()
     val guard = rememberMastersGuard(state, vm)
+    val listState = rememberLazyListState()
     val qtyByDay = state.workspace?.production
         ?.filter { it.productId == productId }
         ?.associate { it.workDate.takeLast(2).toInt() to it.qty }
@@ -94,24 +96,11 @@ fun ProductionScreen(
     AppSearchField(query, { query = it }, "단품명 / 번호 / 바코드", onScan = scan)
     LazyColumn(
         Modifier.weight(1f),
+        state = listState,
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { SectionTitle("단품 선택") }
-        if (filtered.isEmpty()) {
-            item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
-        }
-        items(filtered, key = { it.id }) { p ->
-            AppListCard(
-                title = "NO.${p.codeNo}  ${p.name}",
-                subtitle = "실적 ${p.produced} / 계획 ${p.monthPlan}",
-                onClick = { productId = p.id },
-                trailing = {
-                    if (p.id == productId) Text("선택", color = MaterialTheme.colorScheme.primary)
-                }
-            )
-        }
-        if (product != null && filtered.any { it.id == product.id }) {
+        if (product != null) {
             item {
                 var planText by remember(product.id, state.month, product.monthPlan) {
                     mutableStateOf(product.monthPlan.takeIf { it > 0 }?.toString().orEmpty())
@@ -155,8 +144,29 @@ fun ProductionScreen(
                 }
             }
         }
+        item { SectionTitle("단품 선택") }
+        if (filtered.isEmpty()) {
+            item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+        }
+        items(filtered, key = { it.id }) { p ->
+            AppListCard(
+                title = "NO.${p.codeNo}  ${p.name}",
+                subtitle = "실적 ${p.produced} / 계획 ${p.monthPlan}",
+                onClick = {
+                    productId = p.id
+                    query = ""
+                },
+                trailing = {
+                    if (p.id == productId) Text("선택", color = MaterialTheme.colorScheme.primary)
+                }
+            )
+        }
     }
     }
+    }
+
+    LaunchedEffect(productId) {
+        listState.animateScrollToItem(0)
     }
 
     val day = selectedDay

@@ -78,6 +78,8 @@ class StockCalculatorTest {
             monthPlan = 0, produced = 40, safetyStock = 30, opening = 20, consumed = 25
         )
         assertEquals(35, p.current)
+        assertEquals(35, p.inhouse)
+        assertEquals(0, p.sequence)
         assertEquals(false, p.stockLow)
         assertEquals(true, p.copy(consumed = 31).stockLow)
     }
@@ -110,6 +112,47 @@ class StockCalculatorTest {
             productShortfalls = mapOf(2L to 4)
         )
         assertEquals(14.0, need.getValue(7L), 0.0001)
+    }
+
+    @Test
+    fun splitProductStockMovesInhouseToSequence() {
+        val split = StockCalculator.splitProductStock(
+            opening = 20, produced = 40, shipped = 15,
+            sequenceOpening = 5, finishedUse = 10, sequenceScrap = 2
+        )
+        assertEquals(45, split.inhouse)
+        assertEquals(8, split.sequence)
+        assertEquals(53, split.total)
+    }
+
+    @Test
+    fun splitProductStockFoldsNegativeSequenceIntoInhouse() {
+        val split = StockCalculator.splitProductStock(
+            opening = 20, produced = 40, shipped = 0,
+            sequenceOpening = 0, finishedUse = 25, sequenceScrap = 0
+        )
+        assertEquals(35, split.inhouse)
+        assertEquals(0, split.sequence)
+        assertEquals(35, split.total)
+    }
+
+    @Test
+    fun addCountsMergesSupportIntoFinishedUse() {
+        val used = StockCalculator.addCounts(
+            mapOf(1L to 10, 2L to 4),
+            mapOf(1L to 3, 3L to 2)
+        )
+        assertEquals(mapOf(1L to 13, 2L to 4, 3L to 2), used)
+    }
+
+    @Test
+    fun finishedSalesIncludesSupportUnitPrice() {
+        val f = FinishedSnapshot(
+            id = 1, codeNo = 1, name = "A", sellPrice = 1000.0,
+            productIds = emptyList(), productNames = emptyList(),
+            monthPlan = 0, materialCost = 0.0, produced = 2, supportSales = 500.0
+        )
+        assertEquals(2500.0, f.salesAmount, 0.01)
     }
 
     @Test

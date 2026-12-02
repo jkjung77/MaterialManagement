@@ -67,12 +67,14 @@ fun ReportScreen(
                 item {
                     AppCard {
                         Text("종합", style = MaterialTheme.typography.titleLarge)
-                        KeyValue("판매금액(단품)", "${formatMoney(report.salesAmount)}원")
-                        KeyValue("완성품 실적", "${formatMoney(report.finishedSalesAmount)}원 · ${report.finishedProducedQty}")
-                        KeyValue("자재 합계금액", "${formatMoney(report.stockAmount)}원")
+                        KeyValue("단품생산금액", "${formatMoney(report.salesAmount)}원 · ${report.producedQty}")
+                        KeyValue("판매금액", "${formatMoney(report.finishedSalesAmount)}원 · ${report.finishedProducedQty}")
+                        KeyValue("현자재 총금액", "${formatMoney(report.stockAmount)}원")
+                        KeyValue("현단품 총금액", "${formatMoney(report.productStockAmount)}원")
                         KeyValue("자재 사용금액", "${formatMoney(report.usageAmount)}원")
                         KeyValue("자재 구입금액", "${formatMoney(report.purchaseAmount)}원")
                         KeyValue("폐기(실패비용)", "${formatMoney(report.scrapCost)}원")
+                        KeyValue("서열 소손금액", "${formatMoney(report.sequenceScrapCost)}원")
                         KeyValue("자재 투입비율", formatPct(report.materialRatio))
                         KeyValue("판정", ratioGrade(report.salesAmount, report.materialRatio, state.gradeGood, state.gradeNormal))
                         KeyValue("단품 생산합계", report.producedQty.toString())
@@ -88,7 +90,9 @@ fun ReportScreen(
                 }
                 item {
                     val marked = (DailyTrace.activeDays(ws.production.map { DatedQty(it.productId, it.workDate, it.qty) }) +
-                        DailyTrace.activeDays(ws.finishedOutput.map { DatedQty(it.finishedGoodId, it.workDate, it.qty) }))
+                        DailyTrace.activeDays(ws.finishedOutput.map { DatedQty(it.finishedGoodId, it.workDate, it.qty) }) +
+                        DailyTrace.activeDays(ws.sequenceShipments.map { DatedQty(it.productId, it.workDate, it.qty) }) +
+                        DailyTrace.activeDays(ws.sequenceScraps.map { DatedQty(it.productId, it.workDate, it.qty) }))
                         .associateWith { 1 }
                     DayGrid(
                         state.month.year,
@@ -113,14 +117,26 @@ fun ReportScreen(
                         ws.finishedOutput.map { DatedQty(it.finishedGoodId, it.workDate, it.qty) },
                         ws.finished.map { TraceItem(it.id, it.codeNo, it.name) }
                     )
+                    val shippedThatDay = DailyTrace.onDay(
+                        day,
+                        ws.sequenceShipments.map { DatedQty(it.productId, it.workDate, it.qty) },
+                        ws.products.map { TraceItem(it.id, it.codeNo, it.name, it.barcode) }
+                    )
+                    val scrapThatDay = DailyTrace.onDay(
+                        day,
+                        ws.sequenceScraps.map { DatedQty(it.productId, it.workDate, it.qty) },
+                        ws.products.map { TraceItem(it.id, it.codeNo, it.name, it.barcode) }
+                    )
                     item {
                         Text(
-                            "${state.month.month}월 ${day}일 · 단품 ${productsThatDay.size} · 완성품 ${finishedThatDay.size}",
+                            "${state.month.month}월 ${day}일 · 단품 ${productsThatDay.size} · 출고 ${shippedThatDay.size} · 완성품 ${finishedThatDay.size} · 서열폐기 ${scrapThatDay.size}",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
                     dayLines("단품", "trace-p", productsThatDay, showBarcode = true)
+                    dayLines("단품출고(서열)", "trace-ship", shippedThatDay, showBarcode = true)
                     dayLines("완성품", "trace-f", finishedThatDay, showBarcode = false)
+                    dayLines("서열 폐기/불량", "trace-scrap", scrapThatDay, showBarcode = true)
                 }
                 item { SectionTitle("단품별") }
                 item { AppSearchField(productQuery, { productQuery = it }, "단품명 / 번호 / 바코드") }
@@ -132,7 +148,9 @@ fun ReportScreen(
                     AppCard {
                         Text("NO.${p.codeNo}  ${p.name}", style = MaterialTheme.typography.titleMedium)
                         KeyValue("실적 / 계획", "${p.produced} / ${p.monthPlan}")
-                        KeyValue("현재고", "${p.current} (시작 ${p.opening} · 완성품투입 ${p.consumed})")
+                        KeyValue("사내 / 서열", "${p.inhouse} / ${p.sequence}")
+                        KeyValue("시작(사내·서열)", "${p.opening} · ${p.sequenceOpening}")
+                        KeyValue("출고 / 완성품 / 단품지원 / 서열폐기", "${p.shipped} / ${p.consumed - p.supportUse} / ${p.supportUse} / ${p.sequenceScrap}")
                         if (p.finishedRefLabel.isNotBlank()) KeyValue("완제품 참고", "${p.finishedRefQty} (${p.finishedRefNote})")
                         KeyValue("판매금액", "${formatMoney(p.salesAmount)}원")
                         KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")

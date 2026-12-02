@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kr.baraplt.material.data.entity.StockMovementEntity
 import kr.baraplt.material.domain.MovementType
 import kr.baraplt.material.domain.formatQty
 import kr.baraplt.material.ui.AppUiState
@@ -36,6 +39,7 @@ fun HistoryScreen(
 ) {
     var type by remember { mutableStateOf<String?>(null) }
     var selectedDay by remember(state.month) { mutableStateOf<Int?>(null) }
+    var deleting by remember { mutableStateOf<StockMovementEntity?>(null) }
     val materials = state.workspace?.materials?.associateBy { it.id }.orEmpty()
     val monthRows = state.workspace?.movements.orEmpty()
         .filter { type == null || it.type == type }
@@ -49,7 +53,7 @@ fun HistoryScreen(
         val day = "%02d".format(selectedDay)
         monthRows.filter { it.occurredOn.endsWith("-$day") }
     }
-    AppScreenScaffold(title = "입출고 이력", onBack = onBack) { padding ->
+    AppScreenScaffold(title = "자재입출고 이력", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             contentPadding = PaddingValues(bottom = 24.dp),
@@ -97,7 +101,7 @@ fun HistoryScreen(
                     )
                     if (mv.note.isNotBlank()) Text(mv.note, style = MaterialTheme.typography.bodyMedium)
                     if (state.canEditOps) {
-                        GhostButton("삭제") { vm.deleteMovement(mv) }
+                        GhostButton("삭제") { deleting = mv }
                     }
                 }
             }
@@ -110,5 +114,24 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+    val doomed = deleting
+    if (doomed != null) {
+        val mat = materials[doomed.materialId]
+        val label = runCatching { MovementType.valueOf(doomed.type).label }.getOrDefault(doomed.type)
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("삭제할까요?") },
+            text = { Text("$label  ${mat?.name ?: "?"} · ${doomed.occurredOn} · ${formatQty(doomed.qty)} ${mat?.unit.orEmpty()}") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMovement(doomed)
+                    deleting = null
+                }) { Text("예") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("아니오") }
+            }
+        )
     }
 }
