@@ -65,6 +65,7 @@ import kr.baraplt.material.ui.navigation.bottomDestinations
 import kr.baraplt.material.ui.product.ProductDetailScreen
 import kr.baraplt.material.ui.product.ProductEditScreen
 import kr.baraplt.material.ui.production.ProductionScreen
+import kr.baraplt.material.ui.sequence.SequencePlacesScreen
 import kr.baraplt.material.ui.sequence.SequenceScrapScreen
 import kr.baraplt.material.ui.sequence.SequenceShipScreen
 import kr.baraplt.material.ui.report.ReportScreen
@@ -259,6 +260,7 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     onProducts = { nav.navigate(Routes.PRODUCTS) },
                     onFinished = { nav.navigate(Routes.FINISHED) },
                     onSequenceShip = { nav.navigate(Routes.SEQUENCE_SHIP) },
+                    onSequencePlaces = { nav.navigate(Routes.SEQUENCE_PLACES) },
                     onSequenceScrap = { nav.navigate(Routes.SEQUENCE_SCRAP) },
                     onHistory = { nav.navigate(Routes.HISTORY) },
                     onStocktake = { nav.navigate(Routes.STOCKTAKE) },
@@ -373,6 +375,9 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     onPrevMonth = { vm.shiftMonth(-1) },
                     onNextMonth = { vm.shiftMonth(1) }
                 )
+            }
+            composable(Routes.SEQUENCE_PLACES) {
+                SequencePlacesScreen(state, vm) { nav.popBackStack() }
             }
             composable(Routes.SEQUENCE_SHIP) {
                 SequenceShipScreen(

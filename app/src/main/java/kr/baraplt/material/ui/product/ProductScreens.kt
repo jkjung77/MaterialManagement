@@ -150,12 +150,18 @@ fun ProductDetailScreen(
                     KeyValue("사내 시작재고", p.opening.toString())
                     KeyValue("서열 시작재고", p.sequenceOpening.toString())
                     KeyValue("단품출고(서열)", p.shipped.toString())
-                    KeyValue("완성품 투입", (p.consumed - p.supportUse).toString())
-                    KeyValue("단품지원", p.supportUse.toString())
-                    KeyValue("서열 폐기", p.sequenceScrap.toString())
+                    KeyValue("완성품 구성", p.compositionUse.toString())
+                    KeyValue("서열 지원", p.warehouseSupport.toString())
+                    KeyValue("서열 불량", p.sequenceScrap.toString())
                     KeyValue("사내 현재고", p.inhouse.toString())
                     KeyValue("서열 현재고", p.sequence.toString())
                     KeyValue("단품 합계", p.current.toString())
+                    for (place in p.places) {
+                        KeyValue(
+                            place.name,
+                            "현재 ${place.current} · 입고 ${place.inbound} · 반출 ${place.release} · 지원 ${place.support} · 불량 ${place.defect}"
+                        )
+                    }
                     KeyValue("안전재고", if (p.safetyStock > 0) p.safetyStock.toString() else "-")
                     KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
                 }
@@ -225,7 +231,6 @@ fun ProductEditScreen(
     var plan by remember { mutableStateOf(existing?.monthPlan?.takeIf { it > 0 }?.toString().orEmpty()) }
     var safety by remember { mutableStateOf(source?.safetyStock?.takeIf { it > 0 }?.toString().orEmpty()) }
     var opening by remember { mutableStateOf(existing?.opening?.takeIf { it != 0 }?.toString().orEmpty()) }
-    var sequenceOpening by remember { mutableStateOf(existing?.sequenceOpening?.takeIf { it != 0 }?.toString().orEmpty()) }
     var pendingPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var photoRemoved by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -269,7 +274,13 @@ fun ProductEditScreen(
             item { NumberField(plan, { plan = it }, "이달 생산계획") }
             item { NumberField(safety, { safety = it }, "안전재고") }
             item { NumberField(opening, { opening = it }, "이달 사내 시작재고") }
-            item { NumberField(sequenceOpening, { sequenceOpening = it }, "이달 서열 시작재고") }
+            item {
+                Text(
+                    "서열 시작재고는 단품출고에서 서열장별로 넣습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             item {
                 ItemPhotoEditor(
                     workspaceId = state.workspaceId,
@@ -359,8 +370,7 @@ fun ProductEditScreen(
                                 lines,
                                 parseNumber(plan)?.toInt(),
                                 photo = ItemPhotoEdit("product", existing?.codeNo, no, pendingPhoto, photoRemoved),
-                                opening = parseNumber(opening)?.toInt(),
-                                sequenceOpening = parseNumber(sequenceOpening)?.toInt()
+                                opening = parseNumber(opening)?.toInt()
                             ) { ok -> if (ok) onBack() else saving = false }
                         }
                     }

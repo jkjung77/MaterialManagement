@@ -62,7 +62,9 @@ fun AlertListScreen(
                     items(rows, key = { it.id }) { p ->
                         AppListCard(
                             title = "NO.${p.codeNo}  ${p.name}",
-                            subtitle = "서열 ${p.sequence} · 안전 ${p.safetyStock} · 출고 ${p.shipped} · 단품지원 ${p.supportUse}",
+                            subtitle = p.places.filter { it.current <= p.safetyStock && (it.opening > 0 || it.inbound > 0) }
+                                .joinToString(" · ") { "${it.name} ${it.current}" }
+                                .ifBlank { "서열 ${p.sequence} · 안전 ${p.safetyStock}" },
                             onClick = { onProduct(p.id) }
                         )
                     }

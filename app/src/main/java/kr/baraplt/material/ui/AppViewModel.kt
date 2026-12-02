@@ -181,9 +181,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repo.observeFinishedOutput(month),
                 repo.observeProductOpenings(month),
                 repo.observeCloses(),
-                repo.observeSequenceShipments(month),
-                repo.observeSequenceScraps(month)
-            ) { _, _, _, _, _ -> Unit }
+                combine(
+                    repo.observeSequenceDays(month),
+                    repo.observeSequencePlaces(),
+                    repo.observeSequencePlaceOpenings(month)
+                ) { _, _, _ -> Unit }
+            ) { _, _, _, _ -> Unit }
         ) { _, _, _ -> Unit }
             .conflate()
             .map { withContext(Dispatchers.Default) { repo.buildWorkspace(month) } }
@@ -624,7 +627,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveFinished(
         item: FinishedGoodEntity,
-        lines: List<Pair<Long, Int>>,
+        lines: List<Triple<Long, Int, Long>>,
         plan: Int?,
         support: List<Pair<Long, Int>> = emptyList(),
         onDone: (Boolean) -> Unit = {}
@@ -637,6 +640,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (lines.size > 30) {
                 show("완성품 구성 단품은 30개까지입니다")
+                onDone(false)
+                return@launch
+            }
+            if (lines.isNotEmpty() && lines.any { it.third == 0L }) {
+                show("구성 단품마다 빠질 서열장을 고르세요")
                 onDone(false)
                 return@launch
             }
@@ -679,7 +687,101 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val item = state.workspace?.finished?.firstOrNull { it.id == finishedId }
             repo.setFinishedProduction(finishedId, date, qty)
             settings.enqueue(SyncCoordinator.finishedProduction(finishedId, date, qty, item?.codeNo ?: 0))
-            show(if (qty > 0) "완성품 실적을 저장했습니다. 서열 단품 재고가 빠집니다" else "완성품 실적을 지웠습니다")
+            show(if (qty > 0) "완성품 실적을 저장했습니다. 구성 단품이 서열 재고에서 빠집니다" else "완성품 실적을 지웠습니다")
+            syncAfterChange()
+        }
+    }
+
+    fun saveSequencePlace(name: String, id: Long = 0, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            if (!uiState.value.canEditMasters) {
+                show(NO_MASTERS)
+                onDone(false)
+                return@launch
+            }
+            val err = repo.saveSequencePlace(name, id)
+            if (err != null) {
+                show(err)
+                onDone(false)
+                return@launch
+            }
+            settings.markMastersDirty()
+            show(if (id == 0L) "서열장을 추가했습니다" else "서열장 이름을 고쳤습니다")
+            onDone(true)
+            syncAfterChange()
+        }
+    }
+
+    fun deleteSequencePlace(id: Long, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            if (!uiState.value.canEditMasters) {
+                show(NO_MASTERS)
+                onDone(false)
+                return@launch
+            }
+            val err = repo.deleteSequencePlace(id)
+            if (err != null) {
+                show(err)
+                onDone(false)
+                return@launch
+            }
+            settings.markMastersDirty()
+            show("서열장을 지웠습니다")
+            onDone(true)
+            syncAfterChange()
+        }
+    }
+
+    fun setPlaceOpening(placeId: Long, productId: Long, qty: Int) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.canEditMasters) {
+                show(NO_MASTERS)
+                return@launch
+            }
+            if (state.closed) {
+                show("마감된 달은 시작재고를 바꾸지 않습니다")
+                return@launch
+            }
+            repo.setPlaceOpening(placeId, productId, state.month, qty)
+            settings.markMastersDirty()
+            show("이 서열장 시작재고를 저장했습니다")
+            syncAfterChange()
+        }
+    }
+
+    fun setSequenceDay(
+        placeId: Long,
+        productId: Long,
+        day: Int,
+        inbound: Int,
+        support: Int,
+        defect: Int,
+        note: String,
+        release: Int
+    ) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.canRecord) {
+                show(NO_RECORD)
+                return@launch
+            }
+            if (state.closed) {
+                show("마감된 달은 실적을 수정하지 않습니다")
+                return@launch
+            }
+            val date = "%s-%02d".format(state.month.value, day)
+            val product = state.workspace?.products?.firstOrNull { it.id == productId }
+            val place = state.workspace?.sequencePlaces?.firstOrNull { it.id == placeId }
+            repo.setSequenceDay(placeId, productId, date, inbound, support, defect, note, release)
+            settings.enqueue(
+                SyncCoordinator.sequenceDay(
+                    placeId, place?.name.orEmpty(), productId, date,
+                    inbound, support, defect, note, product?.codeNo ?: 0, release
+                )
+            )
+            val cleared = inbound <= 0 && support <= 0 && defect <= 0 && release <= 0
+            show(if (cleared) "이 날짜 서열 실적을 지웠습니다" else "서열 입고·반출·지원·불량을 저장했습니다")
             syncAfterChange()
         }
     }

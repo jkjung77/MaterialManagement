@@ -23,6 +23,9 @@ import kr.baraplt.material.data.dao.FinishedProductionDao
 import kr.baraplt.material.data.dao.ProductOpeningDao
 import kr.baraplt.material.data.dao.SequenceShipmentDao
 import kr.baraplt.material.data.dao.SequenceScrapDao
+import kr.baraplt.material.data.dao.SequencePlaceDao
+import kr.baraplt.material.data.dao.SequenceDayDao
+import kr.baraplt.material.data.dao.SequencePlaceOpeningDao
 import kr.baraplt.material.data.dao.SupportDao
 import kr.baraplt.material.data.entity.DailyProductionEntity
 import kr.baraplt.material.data.entity.FinishedCompositionEntity
@@ -39,6 +42,9 @@ import kr.baraplt.material.data.entity.ProductPlanEntity
 import kr.baraplt.material.data.entity.StockMovementEntity
 import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
+import kr.baraplt.material.data.entity.SequencePlaceEntity
+import kr.baraplt.material.data.entity.SequenceDayEntity
+import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.FinishedSupportEntity
 
 @Database(
@@ -58,9 +64,12 @@ import kr.baraplt.material.data.entity.FinishedSupportEntity
         FinishedProductionEntity::class,
         SequenceShipmentEntity::class,
         SequenceScrapEntity::class,
-        FinishedSupportEntity::class
+        FinishedSupportEntity::class,
+        SequencePlaceEntity::class,
+        SequenceDayEntity::class,
+        SequencePlaceOpeningEntity::class
     ],
-    version = 4,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -79,15 +88,85 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun finishedProduction(): FinishedProductionDao
     abstract fun sequenceShipments(): SequenceShipmentDao
     abstract fun sequenceScraps(): SequenceScrapDao
+    abstract fun sequencePlaces(): SequencePlaceDao
+    abstract fun sequenceDays(): SequenceDayDao
+    abstract fun sequencePlaceOpenings(): SequencePlaceOpeningDao
     abstract fun support(): SupportDao
 
     companion object {
         fun create(context: Context, workspaceId: String): AppDatabase {
             val fileName = resolveFileName(context, workspaceId)
             return Room.databaseBuilder(context, AppDatabase::class.java, fileName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .fallbackToDestructiveMigration()
                 .build()
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE finished_composition ADD COLUMN placeId INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sequence_days ADD COLUMN releaseQty INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_places` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `isActive` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_places_name` ON `sequence_places` (`name`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_days` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`placeId` INTEGER NOT NULL, `productId` INTEGER NOT NULL, `workDate` TEXT NOT NULL, " +
+                        "`inbound` INTEGER NOT NULL, `supportQty` INTEGER NOT NULL, `defect` INTEGER NOT NULL, " +
+                        "`note` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_days_placeId_productId_workDate` " +
+                        "ON `sequence_days` (`placeId`, `productId`, `workDate`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_place_openings` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`placeId` INTEGER NOT NULL, `productId` INTEGER NOT NULL, `yearMonth` TEXT NOT NULL, " +
+                        "`qty` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_place_openings_placeId_productId_yearMonth` " +
+                        "ON `sequence_place_openings` (`placeId`, `productId`, `yearMonth`)"
+                )
+                db.execSQL(
+                    "INSERT INTO sequence_places (name, sortOrder, isActive) " +
+                        "SELECT '서열', 0, 1 WHERE EXISTS (SELECT 1 FROM sequence_shipments) " +
+                        "OR EXISTS (SELECT 1 FROM sequence_scraps) " +
+                        "OR EXISTS (SELECT 1 FROM product_openings WHERE sequenceQty != 0)"
+                )
+                db.execSQL(
+                    "INSERT INTO sequence_days (placeId, productId, workDate, inbound, supportQty, defect, note) " +
+                        "SELECT p.id, s.productId, s.workDate, s.qty, 0, IFNULL(c.qty, 0), IFNULL(c.note, '') " +
+                        "FROM sequence_shipments s JOIN sequence_places p ON p.name = '서열' " +
+                        "LEFT JOIN sequence_scraps c ON c.productId = s.productId AND c.workDate = s.workDate"
+                )
+                db.execSQL(
+                    "INSERT INTO sequence_days (placeId, productId, workDate, inbound, supportQty, defect, note) " +
+                        "SELECT p.id, c.productId, c.workDate, 0, 0, c.qty, c.note " +
+                        "FROM sequence_scraps c JOIN sequence_places p ON p.name = '서열' " +
+                        "WHERE NOT EXISTS (SELECT 1 FROM sequence_shipments s " +
+                        "WHERE s.productId = c.productId AND s.workDate = c.workDate)"
+                )
+                db.execSQL(
+                    "INSERT INTO sequence_place_openings (placeId, productId, yearMonth, qty) " +
+                        "SELECT p.id, o.productId, o.yearMonth, o.sequenceQty " +
+                        "FROM product_openings o JOIN sequence_places p ON p.name = '서열' WHERE o.sequenceQty != 0"
+                )
+            }
         }
 
         private val MIGRATION_3_4 = object : Migration(3, 4) {

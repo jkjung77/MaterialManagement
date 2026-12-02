@@ -28,6 +28,26 @@ def current_stock(opening, inbound, outbound, scrap, adjust, usage) -> float:
     return opening + inbound - outbound - scrap + adjust - usage
 
 
+def allocate_finished(rows, finished_use, assigned=None):
+    assigned = assigned or {}
+    left = max(int(finished_use or 0), 0)
+    out = []
+    for row in rows:
+        before = (
+            int(row["opening"]) + int(row["inbound"]) - int(row["support"])
+            - int(row["defect"]) - int(row.get("release") or 0)
+        )
+        fixed = int(assigned.get(row.get("placeId"), 0) or 0)
+        after = before - fixed
+        take = min(after, left) if after > 0 and left > 0 else 0
+        left -= take
+        copied = dict(row)
+        copied["finished"] = fixed + take
+        copied["current"] = after - take
+        out.append(copied)
+    return out, left
+
+
 def split_product_stock(
     opening: int,
     produced: int,

@@ -137,6 +137,66 @@ class StockCalculatorTest {
     }
 
     @Test
+    fun allocateFinishedTakesPlacesInOrderAndFoldsTheRest() {
+        val (lines, left) = StockCalculator.allocateFinished(
+            listOf(
+                PlaceMove(1, "경주", opening = 5, inbound = 0, support = 1, defect = 0),
+                PlaceMove(2, "울산", opening = 0, inbound = 10, support = 2, defect = 3)
+            ),
+            finishedUse = 12
+        )
+        assertEquals(0, lines[0].current)
+        assertEquals(4, lines[0].finished)
+        assertEquals(0, lines[1].current)
+        assertEquals(5, lines[1].finished)
+        assertEquals(3, left)
+    }
+
+    @Test
+    fun releaseFromPlaceReturnsToInhouse() {
+        val (lines, left) = StockCalculator.allocateFinished(
+            listOf(PlaceMove(1, "울산", opening = 10, inbound = 4, release = 3)),
+            finishedUse = 0
+        )
+        assertEquals(11, lines.single().current)
+        assertEquals(0, left)
+        val product = ProductSnapshot(
+            id = 1, codeNo = 1, name = "A", sellPrice = 0.0, bom = emptyList(),
+            monthPlan = 0, produced = 10, opening = 20, shipped = 4, released = 3,
+            places = lines, foldedFinished = left
+        )
+        assertEquals(29, product.inhouse)
+        assertEquals(11, product.sequence)
+    }
+
+    @Test
+    fun assignedFinishedLeavesTheChosenPlace() {
+        val (lines, left) = StockCalculator.allocateFinished(
+            listOf(
+                PlaceMove(1, "울산", opening = 10),
+                PlaceMove(2, "경주", opening = 8)
+            ),
+            finishedUse = 0,
+            assigned = mapOf(2L to 3)
+        )
+        assertEquals(10, lines[0].current)
+        assertEquals(0, lines[0].finished)
+        assertEquals(5, lines[1].current)
+        assertEquals(3, lines[1].finished)
+        assertEquals(0, left)
+    }
+
+    @Test
+    fun placeStockLeavesSupportAndDefect() {
+        val (lines, left) = StockCalculator.allocateFinished(
+            listOf(PlaceMove(1, "울산", opening = 10, inbound = 4, support = 2, defect = 1)),
+            finishedUse = 0
+        )
+        assertEquals(11, lines.single().current)
+        assertEquals(0, left)
+    }
+
+    @Test
     fun addCountsMergesSupportIntoFinishedUse() {
         val used = StockCalculator.addCounts(
             mapOf(1L to 10, 2L to 4),

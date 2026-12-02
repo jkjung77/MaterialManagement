@@ -20,6 +20,7 @@ from stock import (
     month_range,
     next_month,
     required_from_plans,
+    allocate_finished,
     split_product_stock,
     stock_status,
 )
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS screen_labels TEXT NOT NULL DEFAULT '{}'")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS safety_stock INT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS qty INT NOT NULL DEFAULT 1")
+        await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS place_id BIGINT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS manager_password_hash TEXT")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_edit_masters BOOLEAN NOT NULL DEFAULT FALSE")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record BOOLEAN NOT NULL DEFAULT TRUE")
@@ -128,6 +130,58 @@ async def lifespan(app: FastAPI):
             "CREATE UNIQUE INDEX IF NOT EXISTS sequence_scraps_uid_idx "
             "ON sequence_scraps (workspace_id, client_uid) WHERE client_uid IS NOT NULL"
         )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sequence_places (
+                id BIGSERIAL PRIMARY KEY,
+                workspace_id BIGINT NOT NULL REFERENCES workspaces(id),
+                name VARCHAR(80) NOT NULL,
+                sort_order INT NOT NULL DEFAULT 0,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                UNIQUE (workspace_id, name)
+            )
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sequence_days (
+                id BIGSERIAL PRIMARY KEY,
+                workspace_id BIGINT NOT NULL REFERENCES workspaces(id),
+                client_uid VARCHAR(64),
+                place_id BIGINT NOT NULL REFERENCES sequence_places(id),
+                product_id BIGINT NOT NULL REFERENCES products(id),
+                work_date DATE NOT NULL,
+                inbound INT NOT NULL DEFAULT 0,
+                support_qty INT NOT NULL DEFAULT 0,
+                defect INT NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT '',
+                updated_at BIGINT NOT NULL,
+                updated_by BIGINT REFERENCES users(id),
+                UNIQUE (workspace_id, place_id, product_id, work_date)
+            )
+            """
+        )
+        await conn.execute(
+            "ALTER TABLE sequence_days ADD COLUMN IF NOT EXISTS release_qty INT NOT NULL DEFAULT 0"
+        )
+        await conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS sequence_days_uid_idx "
+            "ON sequence_days (workspace_id, client_uid) WHERE client_uid IS NOT NULL"
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sequence_place_openings (
+                id BIGSERIAL PRIMARY KEY,
+                workspace_id BIGINT NOT NULL REFERENCES workspaces(id),
+                place_id BIGINT NOT NULL REFERENCES sequence_places(id),
+                product_id BIGINT NOT NULL REFERENCES products(id),
+                year_month VARCHAR(7) NOT NULL,
+                qty INT NOT NULL,
+                UNIQUE (workspace_id, place_id, product_id, year_month)
+            )
+            """
+        )
+        await _migrate_legacy_sequence(conn)
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS finished_support (
@@ -257,7 +311,7 @@ async def is_closed(pool, workspace_id: int, year_month: str) -> bool:
     return row is not None
 
 
-async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int, tuple[int, int]]:
+async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int, dict[str, Any]]:
     start, end = month_range(year_month)
     products = await pool.fetch(
         "SELECT id FROM products WHERE workspace_id = $1 AND is_active = TRUE", workspace_id
@@ -280,6 +334,30 @@ async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int
             end,
         )
     }
+    places = await pool.fetch(
+        "SELECT id, name FROM sequence_places WHERE workspace_id = $1 AND is_active = TRUE "
+        "ORDER BY sort_order, name",
+        workspace_id,
+    )
+    day_rows = await pool.fetch(
+        "SELECT place_id, product_id, SUM(inbound)::int AS inbound, SUM(support_qty)::int AS support, "
+        "SUM(defect)::int AS defect, SUM(release_qty)::int AS release FROM sequence_days "
+        "WHERE workspace_id = $1 AND work_date >= $2 AND work_date < $3 "
+        "GROUP BY place_id, product_id",
+        workspace_id,
+        start,
+        end,
+    )
+    place_open = {
+        (r["place_id"], r["product_id"]): int(r["qty"] or 0)
+        for r in await pool.fetch(
+            "SELECT place_id, product_id, qty FROM sequence_place_openings "
+            "WHERE workspace_id = $1 AND year_month = $2",
+            workspace_id,
+            year_month,
+        )
+    }
+    use_places = bool(places) or bool(day_rows) or bool(place_open)
     shipped = {
         r["product_id"]: int(r["qty"] or 0)
         for r in await pool.fetch(
@@ -300,17 +378,29 @@ async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int
             end,
         )
     }
-    used: dict[int, int] = {}
+    composition: dict[int, int] = {}
+    assigned: dict[int, dict[int, int]] = {}
+    unassigned: dict[int, int] = {}
+    place_ids = {p["id"] for p in places}
     for r in await pool.fetch(
-        "SELECT c.product_id, SUM(f.qty * GREATEST(c.qty, 1))::int AS qty "
+        "SELECT c.product_id, c.place_id, SUM(f.qty * GREATEST(c.qty, 1))::int AS qty "
         "FROM finished_production f JOIN finished_composition c "
         "ON c.finished_good_id = f.finished_good_id AND c.workspace_id = f.workspace_id "
-        "WHERE f.workspace_id = $1 AND f.work_date >= $2 AND f.work_date < $3 GROUP BY c.product_id",
+        "WHERE f.workspace_id = $1 AND f.work_date >= $2 AND f.work_date < $3 "
+        "GROUP BY c.product_id, c.place_id",
         workspace_id,
         start,
         end,
     ):
-        used[r["product_id"]] = used.get(r["product_id"], 0) + int(r["qty"] or 0)
+        pid = r["product_id"]
+        qty = int(r["qty"] or 0)
+        place_id = int(r["place_id"] or 0)
+        composition[pid] = composition.get(pid, 0) + qty
+        if place_id in place_ids:
+            assigned.setdefault(pid, {})[place_id] = assigned.get(pid, {}).get(place_id, 0) + qty
+        else:
+            unassigned[pid] = unassigned.get(pid, 0) + qty
+    support_use: dict[int, int] = {}
     for r in await pool.fetch(
         "SELECT s.product_id, SUM(f.qty * GREATEST(s.qty, 1))::int AS qty "
         "FROM finished_production f JOIN finished_support s "
@@ -320,19 +410,41 @@ async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int
         start,
         end,
     ):
-        used[r["product_id"]] = used.get(r["product_id"], 0) + int(r["qty"] or 0)
-    out: dict[int, tuple[int, int]] = {}
+        support_use[r["product_id"]] = int(r["qty"] or 0)
+    out: dict[int, dict[str, Any]] = {}
     for p in products:
         pid = p["id"]
         opening, seq_opening = openings.get(pid, (0, 0))
-        out[pid] = split_product_stock(
-            opening,
-            made.get(pid, 0),
-            shipped.get(pid, 0),
-            seq_opening,
-            used.get(pid, 0),
-            scraps.get(pid, 0),
-        )
+        if not use_places:
+            inhouse, sequence = split_product_stock(
+                opening,
+                made.get(pid, 0),
+                shipped.get(pid, 0),
+                seq_opening,
+                composition.get(pid, 0) + support_use.get(pid, 0),
+                scraps.get(pid, 0),
+            )
+            out[pid] = {"inhouse": inhouse, "sequence": sequence, "places": []}
+            continue
+        moves = []
+        for place in places:
+            hit = next((r for r in day_rows if r["place_id"] == place["id"] and r["product_id"] == pid), None)
+            moves.append(
+                {
+                    "placeId": place["id"],
+                    "opening": place_open.get((place["id"], pid), 0),
+                    "inbound": int(hit["inbound"] or 0) if hit else 0,
+                    "support": int(hit["support"] or 0) if hit else 0,
+                    "defect": int(hit["defect"] or 0) if hit else 0,
+                    "release": int(hit["release"] or 0) if hit else 0,
+                }
+            )
+        lines, folded = allocate_finished(moves, unassigned.get(pid, 0), assigned.get(pid, {}))
+        inbound_sum = sum(line["inbound"] for line in lines)
+        release_sum = sum(line["release"] for line in lines)
+        inhouse = opening + made.get(pid, 0) - inbound_sum + release_sum - folded
+        sequence = sum(line["current"] for line in lines)
+        out[pid] = {"inhouse": inhouse, "sequence": sequence, "places": lines}
     return out
 
 
@@ -777,6 +889,20 @@ async def snapshot(request: Request, yearMonth: str = ""):
         start,
         end,
     )
+    sequence_places = await pool.fetch(
+        "SELECT * FROM sequence_places WHERE workspace_id = $1 ORDER BY sort_order, name",
+        wid,
+    )
+    sequence_days = await pool.fetch(
+        "SELECT * FROM sequence_days WHERE workspace_id = $1 AND work_date >= $2 AND work_date < $3 ORDER BY work_date",
+        wid,
+        start,
+        end,
+    )
+    sequence_place_openings = await pool.fetch(
+        "SELECT * FROM sequence_place_openings WHERE workspace_id = $1",
+        wid,
+    )
     closed = any(r["year_month"] == yearMonth for r in closes)
     raw_labels = await pool.fetchval("SELECT screen_labels FROM workspaces WHERE id = $1", wid)
     try:
@@ -829,6 +955,8 @@ async def snapshot(request: Request, yearMonth: str = ""):
                 "productId": r["product_id"],
                 "sortOrder": r["sort_order"],
                 "qty": int(r["qty"] or 1),
+                "placeId": int(r["place_id"] or 0),
+                "placeName": next((p["name"] for p in sequence_places if p["id"] == r["place_id"]), ""),
             }
             for r in composition
         ],
@@ -869,6 +997,39 @@ async def snapshot(request: Request, yearMonth: str = ""):
                 "note": r["note"] or "",
             }
             for r in sequence_scraps
+        ],
+        "sequencePlaces": [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "sortOrder": r["sort_order"],
+                "isActive": bool(r["is_active"]),
+            }
+            for r in sequence_places
+        ],
+        "sequenceDays": [
+            {
+                "id": r["id"],
+                "placeId": r["place_id"],
+                "productId": r["product_id"],
+                "workDate": r["work_date"].isoformat(),
+                "inbound": r["inbound"],
+                "support": r["support_qty"],
+                "defect": r["defect"],
+                "release": int(r["release_qty"] or 0),
+                "note": r["note"] or "",
+            }
+            for r in sequence_days
+        ],
+        "sequencePlaceOpenings": [
+            {
+                "id": r["id"],
+                "placeId": r["place_id"],
+                "productId": r["product_id"],
+                "yearMonth": r["year_month"],
+                "qty": r["qty"],
+            }
+            for r in sequence_place_openings
         ],
         "monthlyPlans": [
             {"id": r["id"], "finishedGoodId": r["finished_good_id"], "yearMonth": r["year_month"], "qty": r["qty"]}
@@ -1160,6 +1321,16 @@ async def push(request: Request):
                     remapped["productId"] = maps["products"][old]
                 result = await _accept_sequence_scrap(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
+            for item in body.get("sequenceDays") or []:
+                remapped = dict(item)
+                old = int(item.get("productId") or 0)
+                code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
+                if code_no in maps["productCodes"]:
+                    remapped["productId"] = maps["productCodes"][code_no]
+                elif old in maps["products"]:
+                    remapped["productId"] = maps["products"][old]
+                result = await _accept_sequence_day(conn, user, remapped)
+                (accepted if "serverId" in result else rejected).append(result)
     return ok({"accepted": accepted, "rejected": rejected})
 
 
@@ -1181,6 +1352,9 @@ async def import_backup(request: Request):
         async with conn.transaction():
             await conn.execute("DELETE FROM month_closes WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM finished_production WHERE workspace_id = $1", wid)
+            await conn.execute("DELETE FROM sequence_days WHERE workspace_id = $1", wid)
+            await conn.execute("DELETE FROM sequence_place_openings WHERE workspace_id = $1", wid)
+            await conn.execute("DELETE FROM sequence_places WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM sequence_scraps WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM sequence_shipments WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM finished_support WHERE workspace_id = $1", wid)
@@ -1203,13 +1377,18 @@ async def import_backup(request: Request):
             await _insert_bom(conn, wid, bundle.get("bom") or [], prod_map, mat_map)
             await _insert_production(conn, wid, user, bundle.get("production") or [], prod_map)
             await _insert_product_plans(conn, wid, bundle.get("productPlans") or [], prod_map)
-            await _insert_composition(conn, wid, bundle.get("composition") or [], fin_map, prod_map)
+            place_map = await _insert_sequence_places(conn, wid, bundle.get("sequencePlaces") or [])
+            await _insert_composition(conn, wid, bundle.get("composition") or [], fin_map, prod_map, place_map)
             await _insert_support(conn, wid, bundle.get("finishedSupport") or [], fin_map, prod_map)
             await _insert_monthly_plans(conn, wid, bundle.get("monthlyPlans") or [], fin_map)
             await _insert_product_openings(conn, wid, bundle.get("productOpenings") or [], prod_map)
             await _insert_finished_production(conn, wid, user, bundle.get("finishedProduction") or [], fin_map)
             await _insert_sequence_shipments(conn, wid, user, bundle.get("sequenceShipments") or [], prod_map)
             await _insert_sequence_scraps(conn, wid, user, bundle.get("sequenceScraps") or [], prod_map)
+            await _insert_sequence_days(conn, wid, user, bundle.get("sequenceDays") or [], prod_map, place_map)
+            await _insert_sequence_place_openings(
+                conn, wid, bundle.get("sequencePlaceOpenings") or [], prod_map, place_map
+            )
             await _insert_closes(conn, wid, user, bundle.get("closes") or [])
     return ok(
         {
@@ -1325,7 +1504,7 @@ async def close_month(year_month: str, request: Request):
                     nxt,
                     snap["current"],
                 )
-            for pid, (inhouse, sequence) in product_stock.items():
+            for pid, snap in product_stock.items():
                 await conn.execute(
                     "INSERT INTO product_openings (workspace_id, product_id, year_month, qty, sequence_qty) "
                     "VALUES ($1,$2,$3,$4,$5) "
@@ -1334,9 +1513,21 @@ async def close_month(year_month: str, request: Request):
                     user["workspace_id"],
                     pid,
                     nxt,
-                    inhouse,
-                    sequence,
+                    snap["inhouse"],
+                    snap["sequence"],
                 )
+                for place in snap["places"]:
+                    await conn.execute(
+                        "INSERT INTO sequence_place_openings "
+                        "(workspace_id, place_id, product_id, year_month, qty) "
+                        "VALUES ($1,$2,$3,$4,$5) "
+                        "ON CONFLICT (workspace_id, place_id, product_id, year_month) DO UPDATE SET qty = EXCLUDED.qty",
+                        user["workspace_id"],
+                        place["placeId"],
+                        pid,
+                        nxt,
+                        place["current"],
+                    )
     return ok({"yearMonth": year_month, "nextMonth": nxt, "openings": len(currents)})
 
 
@@ -1673,9 +1864,19 @@ async def _delete_product(conn, user, item) -> dict[str, Any]:
     if finished:
         return {"code": "IN_USE", "kind": "product", "codeNo": code,
                 "message": f"단품 NO.{code}는 완성품 구성에 있어 지우지 않았습니다"}
+    days = await conn.fetchval(
+        "SELECT COUNT(*) FROM sequence_days WHERE workspace_id = $1 AND product_id = $2",
+        wid,
+        pid,
+    )
+    if days:
+        return {"code": "IN_USE", "kind": "product", "codeNo": code,
+                "message": f"단품 NO.{code}는 서열장 실적이 있어 지우지 않았습니다"}
     if support:
         return {"code": "IN_USE", "kind": "product", "codeNo": code,
                 "message": f"단품 NO.{code}는 단품지원에 있어 지우지 않았습니다"}
+    await conn.execute("DELETE FROM sequence_place_openings WHERE workspace_id = $1 AND product_id = $2", wid, pid)
+    await conn.execute("DELETE FROM sequence_days WHERE workspace_id = $1 AND product_id = $2", wid, pid)
     await conn.execute("DELETE FROM product_openings WHERE workspace_id = $1 AND product_id = $2", wid, pid)
     await conn.execute("DELETE FROM sequence_shipments WHERE workspace_id = $1 AND product_id = $2", wid, pid)
     await conn.execute("DELETE FROM sequence_scraps WHERE workspace_id = $1 AND product_id = $2", wid, pid)
@@ -2047,6 +2248,294 @@ async def _accept_sequence_scrap(conn, user, item) -> dict[str, Any]:
     return await _accept_product_day_qty(conn, user, item, "sequence_scraps", note=str(item.get("note") or ""))
 
 
+async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
+    uid = str(item.get("clientUid") or "").strip()
+    if not uid:
+        return {"clientUid": uid, "code": "VALIDATION", "message": "clientUid가 필요합니다"}
+    existing = await conn.fetchrow(
+        "SELECT id FROM sequence_days WHERE workspace_id = $1 AND client_uid = $2",
+        user["workspace_id"],
+        uid,
+    )
+    if existing:
+        return {"clientUid": uid, "serverId": existing["id"]}
+    work_date = str(item.get("workDate") or "")
+    if not DATE_RE.match(work_date):
+        return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
+    if await is_closed(conn, user["workspace_id"], work_date[:7]):
+        return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
+    if not can_record(user):
+        return reject_search_only(uid)
+    place_name = str(item.get("placeName") or "").strip()
+    place = None
+    if place_name:
+        place = await conn.fetchrow(
+            "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2",
+            user["workspace_id"],
+            place_name,
+        )
+    if place is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "서열장이 없습니다"}
+    pid = int(item.get("productId") or 0)
+    prod = None
+    code_no = int(item.get("codeNo") or 0)
+    if code_no > 0:
+        prod = await conn.fetchrow(
+            "SELECT id FROM products WHERE workspace_id = $1 AND code_no = $2",
+            user["workspace_id"],
+            code_no,
+        )
+    if prod is None and pid > 0:
+        prod = await conn.fetchrow(
+            "SELECT id FROM products WHERE id = $1 AND workspace_id = $2",
+            pid,
+            user["workspace_id"],
+        )
+    if prod is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "단품이 없습니다"}
+    inbound = max(0, int(item.get("inbound") or 0))
+    support = max(0, int(item.get("support") or 0))
+    defect = max(0, int(item.get("defect") or 0))
+    release = max(0, int(item.get("release") or 0))
+    note = str(item.get("note") or "")
+    same = await conn.fetchrow(
+        "SELECT id FROM sequence_days WHERE workspace_id = $1 AND place_id = $2 AND product_id = $3 AND work_date = $4",
+        user["workspace_id"],
+        place["id"],
+        prod["id"],
+        date.fromisoformat(work_date),
+    )
+    if inbound == 0 and support == 0 and defect == 0 and release == 0:
+        if same:
+            await conn.execute("DELETE FROM sequence_days WHERE id = $1", same["id"])
+            return {"clientUid": uid, "serverId": same["id"]}
+        return {"clientUid": uid, "serverId": 0}
+    if same:
+        await conn.execute(
+            "UPDATE sequence_days SET inbound = $1, support_qty = $2, defect = $3, release_qty = $4, note = $5, "
+            "client_uid = $6, updated_at = $7, updated_by = $8 WHERE id = $9",
+            inbound, support, defect, release, note, uid, now_ms(), user["id"], same["id"],
+        )
+        return {"clientUid": uid, "serverId": same["id"]}
+    row = await conn.fetchrow(
+        "INSERT INTO sequence_days (workspace_id, client_uid, place_id, product_id, work_date, "
+        "inbound, support_qty, defect, release_qty, note, updated_at, updated_by) "
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
+        user["workspace_id"], uid, place["id"], prod["id"], date.fromisoformat(work_date),
+        inbound, support, defect, release, note, now_ms(), user["id"],
+    )
+    return {"clientUid": uid, "serverId": row["id"]}
+
+
+async def _migrate_legacy_sequence(conn):
+    await conn.execute(
+        """
+        INSERT INTO sequence_places (workspace_id, name, sort_order, is_active)
+        SELECT src.workspace_id, '서열', 0, TRUE
+        FROM (
+            SELECT workspace_id FROM sequence_shipments
+            UNION
+            SELECT workspace_id FROM sequence_scraps
+            UNION
+            SELECT workspace_id FROM product_openings WHERE sequence_qty <> 0
+        ) src
+        WHERE NOT EXISTS (
+            SELECT 1 FROM sequence_places p WHERE p.workspace_id = src.workspace_id
+        )
+        ON CONFLICT (workspace_id, name) DO NOTHING
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO sequence_days (
+            workspace_id, client_uid, place_id, product_id, work_date,
+            inbound, support_qty, defect, note, updated_at, updated_by
+        )
+        SELECT sh.workspace_id, NULL, p.id, sh.product_id, sh.work_date,
+            sh.qty, 0, COALESCE(sc.qty, 0), COALESCE(sc.note, ''), sh.updated_at, sh.updated_by
+        FROM sequence_shipments sh
+        JOIN sequence_places p ON p.workspace_id = sh.workspace_id AND p.name = '서열'
+        LEFT JOIN sequence_scraps sc
+            ON sc.workspace_id = sh.workspace_id AND sc.product_id = sh.product_id AND sc.work_date = sh.work_date
+        WHERE NOT EXISTS (
+            SELECT 1 FROM sequence_days d
+            WHERE d.workspace_id = sh.workspace_id AND d.place_id = p.id
+              AND d.product_id = sh.product_id AND d.work_date = sh.work_date
+        )
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO sequence_days (
+            workspace_id, client_uid, place_id, product_id, work_date,
+            inbound, support_qty, defect, note, updated_at, updated_by
+        )
+        SELECT sc.workspace_id, NULL, p.id, sc.product_id, sc.work_date,
+            0, 0, sc.qty, sc.note, sc.updated_at, sc.updated_by
+        FROM sequence_scraps sc
+        JOIN sequence_places p ON p.workspace_id = sc.workspace_id AND p.name = '서열'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM sequence_shipments sh
+            WHERE sh.workspace_id = sc.workspace_id AND sh.product_id = sc.product_id AND sh.work_date = sc.work_date
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM sequence_days d
+            WHERE d.workspace_id = sc.workspace_id AND d.place_id = p.id
+              AND d.product_id = sc.product_id AND d.work_date = sc.work_date
+        )
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO sequence_place_openings (workspace_id, place_id, product_id, year_month, qty)
+        SELECT o.workspace_id, p.id, o.product_id, o.year_month, o.sequence_qty
+        FROM product_openings o
+        JOIN sequence_places p ON p.workspace_id = o.workspace_id AND p.name = '서열'
+        WHERE o.sequence_qty <> 0
+        AND NOT EXISTS (
+            SELECT 1 FROM sequence_place_openings x
+            WHERE x.workspace_id = o.workspace_id AND x.place_id = p.id
+              AND x.product_id = o.product_id AND x.year_month = o.year_month
+        )
+        """
+    )
+
+
+async def _replace_sequence_places(conn, wid, items):
+    names = []
+    for index, item in enumerate(items):
+        name = str(item.get("name") or "").strip()
+        if not name or name in names:
+            continue
+        names.append(name)
+        await conn.execute(
+            "INSERT INTO sequence_places (workspace_id, name, sort_order, is_active) "
+            "VALUES ($1,$2,$3,$4) "
+            "ON CONFLICT (workspace_id, name) DO UPDATE SET sort_order = EXCLUDED.sort_order, is_active = EXCLUDED.is_active",
+            wid,
+            name,
+            int(item.get("sortOrder") or index),
+            bool(item.get("isActive", True)),
+        )
+    if not names:
+        await conn.execute(
+            "DELETE FROM sequence_places p WHERE p.workspace_id = $1 "
+            "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
+            "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id)",
+            wid,
+        )
+        return
+    await conn.execute(
+        "DELETE FROM sequence_places p WHERE p.workspace_id = $1 AND p.name <> ALL($2::varchar[]) "
+        "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
+        "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id)",
+        wid,
+        names,
+    )
+
+
+async def _replace_sequence_place_openings(conn, wid, items, prod_codes):
+    kept = []
+    for item in items:
+        name = str(item.get("placeName") or "").strip()
+        ym = str(item.get("yearMonth") or "")
+        code_no = int(item.get("codeNo") or 0)
+        pid = prod_codes.get(code_no) if code_no else None
+        if pid is None:
+            raw = int(item.get("productId") or 0)
+            if raw:
+                row = await conn.fetchrow(
+                    "SELECT id FROM products WHERE id = $1 AND workspace_id = $2", raw, wid
+                )
+                pid = row["id"] if row else None
+        if not name or not valid_ym(ym) or not pid:
+            continue
+        place = await conn.fetchrow(
+            "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2", wid, name
+        )
+        if place is None:
+            continue
+        await conn.execute(
+            "INSERT INTO sequence_place_openings (workspace_id, place_id, product_id, year_month, qty) "
+            "VALUES ($1,$2,$3,$4,$5) "
+            "ON CONFLICT (workspace_id, place_id, product_id, year_month) DO UPDATE SET qty = EXCLUDED.qty",
+            wid, place["id"], pid, ym, int(item.get("qty") or 0),
+        )
+        kept.append((place["id"], pid, ym))
+    rows = await conn.fetch(
+        "SELECT id, place_id, product_id, year_month FROM sequence_place_openings WHERE workspace_id = $1",
+        wid,
+    )
+    for row in rows:
+        key = (row["place_id"], row["product_id"], row["year_month"])
+        if key not in kept:
+            await conn.execute("DELETE FROM sequence_place_openings WHERE id = $1", row["id"])
+
+
+async def _insert_sequence_places(conn, wid, items):
+    mapping = {}
+    for index, item in enumerate(items):
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        row = await conn.fetchrow(
+            "INSERT INTO sequence_places (workspace_id, name, sort_order, is_active) "
+            "VALUES ($1,$2,$3,$4) "
+            "ON CONFLICT (workspace_id, name) DO UPDATE SET sort_order = EXCLUDED.sort_order, "
+            "is_active = EXCLUDED.is_active RETURNING id",
+            wid,
+            name,
+            int(item.get("sortOrder") or index),
+            bool(item.get("isActive", True)),
+        )
+        old = _id(item)
+        if old:
+            mapping[old] = row["id"]
+        mapping[name] = row["id"]
+    return mapping
+
+
+async def _insert_sequence_days(conn, wid, user, items, prod_map, place_map):
+    for item in items:
+        pid = prod_map.get(_id(item, "productId"))
+        place_id = place_map.get(_id(item, "placeId"))
+        work_date = str(item.get("workDate") or "")
+        inbound = int(item.get("inbound") or 0)
+        support = int(item.get("support") or 0)
+        defect = int(item.get("defect") or 0)
+        release = int(item.get("release") or 0)
+        if not pid or not place_id or not DATE_RE.match(work_date):
+            continue
+        if inbound <= 0 and support <= 0 and defect <= 0 and release <= 0:
+            continue
+        await conn.execute(
+            "INSERT INTO sequence_days (workspace_id, client_uid, place_id, product_id, work_date, "
+            "inbound, support_qty, defect, release_qty, note, updated_at, updated_by) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+            "ON CONFLICT (workspace_id, place_id, product_id, work_date) DO UPDATE SET "
+            "inbound = EXCLUDED.inbound, support_qty = EXCLUDED.support_qty, defect = EXCLUDED.defect, "
+            "release_qty = EXCLUDED.release_qty, note = EXCLUDED.note, updated_at = EXCLUDED.updated_at",
+            wid, f"import-{uuid.uuid4()}", place_id, pid, date.fromisoformat(work_date),
+            max(0, inbound), max(0, support), max(0, defect), max(0, release), str(item.get("note") or ""),
+            now_ms(), user["id"],
+        )
+
+
+async def _insert_sequence_place_openings(conn, wid, items, prod_map, place_map):
+    for item in items:
+        pid = prod_map.get(_id(item, "productId"))
+        place_id = place_map.get(_id(item, "placeId"))
+        ym = str(item.get("yearMonth") or "")
+        if not pid or not place_id or not valid_ym(ym):
+            continue
+        await conn.execute(
+            "INSERT INTO sequence_place_openings (workspace_id, place_id, product_id, year_month, qty) "
+            "VALUES ($1,$2,$3,$4,$5) "
+            "ON CONFLICT (workspace_id, place_id, product_id, year_month) DO UPDATE SET qty = EXCLUDED.qty",
+            wid, place_id, pid, ym, int(item.get("qty") or 0),
+        )
+
+
 async def _accept_product_day_qty(conn, user, item, table: str, note=None) -> dict[str, Any]:
     uid = str(item.get("clientUid") or "").strip()
     if not uid:
@@ -2237,6 +2726,8 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
             fin_map[old] = row["id"]
     if body.get("bom") is not None:
         await _insert_bom(conn, wid, body.get("bom") or [], prod_map, mat_map)
+    if "sequencePlaces" in body:
+        await _replace_sequence_places(conn, wid, body.get("sequencePlaces") or [])
     if body.get("composition") is not None:
         await _insert_composition(conn, wid, body.get("composition") or [], fin_map, prod_map)
     if body.get("finishedSupport") is not None:
@@ -2245,6 +2736,8 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
     await _insert_product_plans(conn, wid, body.get("productPlans") or [], prod_map)
     await _insert_monthly_plans(conn, wid, body.get("monthlyPlans") or [], fin_map)
     await _insert_product_openings(conn, wid, body.get("productOpenings") or [], prod_map)
+    if "sequencePlaceOpenings" in body:
+        await _replace_sequence_place_openings(conn, wid, body.get("sequencePlaceOpenings") or [], prod_codes)
     return {
         "materials": mat_map,
         "products": prod_map,
@@ -2432,8 +2925,9 @@ async def _insert_product_plans(conn, wid, items, prod_map):
         )
 
 
-async def _insert_composition(conn, wid, items, fin_map, prod_map):
+async def _insert_composition(conn, wid, items, fin_map, prod_map, place_map=None):
     # Older apps omit qty; keep the stored quantity instead of resetting it to 1.
+    place_map = place_map or {}
     previous = {
         (r["finished_good_id"], r["product_id"]): int(r["qty"] or 1)
         for r in await conn.fetch(
@@ -2448,15 +2942,28 @@ async def _insert_composition(conn, wid, items, fin_map, prod_map):
             continue
         raw_qty = item.get("qty")
         qty = max(1, int(raw_qty)) if raw_qty is not None else previous.get((fid, pid), 1)
+        place_id = 0
+        place_name = str(item.get("placeName") or "").strip()
+        if place_name:
+            place = await conn.fetchrow(
+                "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2",
+                wid,
+                place_name,
+            )
+            if place:
+                place_id = place["id"]
+        if not place_id:
+            place_id = place_map.get(_id(item, "placeId")) or 0
         await conn.execute(
-            "INSERT INTO finished_composition (workspace_id, finished_good_id, product_id, sort_order, qty) "
-            "VALUES ($1,$2,$3,$4,$5) ON CONFLICT (finished_good_id, product_id) "
-            "DO UPDATE SET sort_order = EXCLUDED.sort_order, qty = EXCLUDED.qty",
+            "INSERT INTO finished_composition (workspace_id, finished_good_id, product_id, sort_order, qty, place_id) "
+            "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (finished_good_id, product_id) "
+            "DO UPDATE SET sort_order = EXCLUDED.sort_order, qty = EXCLUDED.qty, place_id = EXCLUDED.place_id",
             wid,
             fid,
             pid,
             int(item.get("sortOrder") or 0),
             qty,
+            place_id,
         )
 
 

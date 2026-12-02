@@ -72,7 +72,7 @@ fun FinishedOutputScreen(
     AppScreenScaffold(title = "완성품 실적", onBack = onBack) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Text(
-                "날짜별 완성품 수량을 넣으면 구성 단품과 단품지원이 서열 재고에서 빠집니다. 자재는 단품 생산실적을 넣을 때만 빠집니다.",
+                "날짜별 완성품 수량을 넣으면 구성에 적은 서열장의 단품이 빠집니다. 단품지원은 서열장에서 직접 넣고, 자재는 단품 생산실적을 넣을 때만 빠집니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp)
@@ -139,7 +139,7 @@ fun FinishedOutputScreen(
                     } else {
                         NumberField(qtyText, { qtyText = it }, "완성품 수량")
                         Text(
-                            "저장하면 구성 단품과 단품지원이 서열에서 빠집니다. 재고가 모자라도 저장은 됩니다.",
+                            "저장하면 구성에 적은 서열장에서 단품이 빠집니다. 단품지원 재고는 서열장 화면에서 넣습니다. 재고가 모자라도 저장은 됩니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

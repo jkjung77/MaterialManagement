@@ -19,6 +19,9 @@ import kr.baraplt.material.data.entity.OpeningStockEntity
 import kr.baraplt.material.data.entity.ProductBomEntity
 import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.entity.ProductPlanEntity
+import kr.baraplt.material.data.entity.SequenceDayEntity
+import kr.baraplt.material.data.entity.SequencePlaceEntity
+import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
 import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.FinishedSupportEntity
@@ -400,6 +403,84 @@ interface SupportDao {
 
     @Query("SELECT COUNT(*) FROM finished_support WHERE productId = :productId")
     suspend fun countForProduct(productId: Long): Int
+}
+
+@Dao
+interface SequencePlaceDao {
+    @Query("SELECT * FROM sequence_places ORDER BY sortOrder, name")
+    fun observeAll(): Flow<List<SequencePlaceEntity>>
+
+    @Query("SELECT * FROM sequence_places ORDER BY sortOrder, name")
+    suspend fun getAll(): List<SequencePlaceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SequencePlaceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequencePlaceEntity>)
+
+    @Query("DELETE FROM sequence_places WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("SELECT COUNT(*) FROM sequence_places WHERE name = :name AND id != :exceptId")
+    suspend fun countName(name: String, exceptId: Long): Int
+}
+
+@Dao
+interface SequenceDayDao {
+    @Query("SELECT * FROM sequence_days WHERE workDate LIKE :prefix || '%' ORDER BY workDate")
+    fun observeMonth(prefix: String): Flow<List<SequenceDayEntity>>
+
+    @Query("SELECT * FROM sequence_days WHERE workDate LIKE :prefix || '%'")
+    suspend fun forMonth(prefix: String): List<SequenceDayEntity>
+
+    @Query("SELECT * FROM sequence_days")
+    suspend fun getAll(): List<SequenceDayEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SequenceDayEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequenceDayEntity>)
+
+    @Query("DELETE FROM sequence_days WHERE placeId = :placeId AND productId = :productId AND workDate = :workDate")
+    suspend fun delete(placeId: Long, productId: Long, workDate: String)
+
+    @Query("DELETE FROM sequence_days WHERE productId = :productId")
+    suspend fun deleteForProduct(productId: Long)
+
+    @Query("SELECT COUNT(*) FROM sequence_days WHERE productId = :productId")
+    suspend fun countForProduct(productId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM sequence_days WHERE placeId = :placeId")
+    suspend fun countForPlace(placeId: Long): Int
+}
+
+@Dao
+interface SequencePlaceOpeningDao {
+    @Query("SELECT * FROM sequence_place_openings WHERE yearMonth = :yearMonth")
+    fun observeMonth(yearMonth: String): Flow<List<SequencePlaceOpeningEntity>>
+
+    @Query("SELECT * FROM sequence_place_openings WHERE yearMonth = :yearMonth")
+    suspend fun forMonth(yearMonth: String): List<SequencePlaceOpeningEntity>
+
+    @Query("SELECT * FROM sequence_place_openings")
+    suspend fun getAll(): List<SequencePlaceOpeningEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SequencePlaceOpeningEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequencePlaceOpeningEntity>)
+
+    @Query("DELETE FROM sequence_place_openings WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM sequence_place_openings WHERE productId = :productId")
+    suspend fun deleteForProduct(productId: Long)
+
+    @Query("SELECT COUNT(*) FROM sequence_place_openings WHERE placeId = :placeId")
+    suspend fun countForPlace(placeId: Long): Int
 }
 
 @Dao

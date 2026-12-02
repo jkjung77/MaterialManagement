@@ -60,6 +60,7 @@ fun MoreScreen(
         onProducts: () -> Unit,
         onFinished: () -> Unit,
         onSequenceShip: () -> Unit = {},
+        onSequencePlaces: () -> Unit = {},
         onSequenceScrap: () -> Unit = {},
     onHistory: () -> Unit,
     onStocktake: () -> Unit,
@@ -80,7 +81,10 @@ fun MoreScreen(
                 MenuRow("완제품 · 월계획", "구성, 단품지원, 월계획, 완성품 일일 실적", onFinished)
             }
             item {
-                MenuRow("단품출고(서열)", "사내 단품을 서열창고로 입고", onSequenceShip)
+                MenuRow("서열장", "울산, 경주처럼 장소 이름을 추가", onSequencePlaces)
+            }
+            item {
+                MenuRow("단품출고(서열)", "서열장을 고르고 입고·지원·불량", onSequenceShip)
             }
             item {
                 MenuRow("일자별 서열폐기/불량", "서열 단품별 불량 합계, 소손금액", onSequenceScrap)
@@ -533,7 +537,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.45 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.46 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -121,7 +121,8 @@ data class FinishedCompositionEntity(
     val finishedGoodId: Long,
     val productId: Long,
     val sortOrder: Int = 0,
-    val qty: Int = 1
+    val qty: Int = 1,
+    val placeId: Long = 0
 )
 
 @Entity(
@@ -174,6 +175,42 @@ data class SequenceScrapEntity(
     val workDate: String,
     val qty: Int,
     val note: String = ""
+)
+
+@Entity(tableName = "sequence_places", indices = [Index(value = ["name"], unique = true)])
+data class SequencePlaceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val sortOrder: Int = 0,
+    val isActive: Boolean = true
+)
+
+@Entity(
+    tableName = "sequence_days",
+    indices = [Index(value = ["placeId", "productId", "workDate"], unique = true)]
+)
+data class SequenceDayEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val placeId: Long,
+    val productId: Long,
+    val workDate: String,
+    val inbound: Int = 0,
+    val supportQty: Int = 0,
+    val defect: Int = 0,
+    val note: String = "",
+    val releaseQty: Int = 0
+)
+
+@Entity(
+    tableName = "sequence_place_openings",
+    indices = [Index(value = ["placeId", "productId", "yearMonth"], unique = true)]
+)
+data class SequencePlaceOpeningEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val placeId: Long,
+    val productId: Long,
+    val yearMonth: String,
+    val qty: Int
 )
 
 @Entity(

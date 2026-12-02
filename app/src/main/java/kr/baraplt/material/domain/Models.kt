@@ -103,6 +103,28 @@ data class ProductStockSplit(val inhouse: Int, val sequence: Int) {
     val total: Int get() = inhouse + sequence
 }
 
+data class PlaceMove(
+    val placeId: Long,
+    val name: String,
+    val opening: Int = 0,
+    val inbound: Int = 0,
+    val support: Int = 0,
+    val defect: Int = 0,
+    val release: Int = 0
+)
+
+data class PlaceStockLine(
+    val placeId: Long,
+    val name: String,
+    val opening: Int = 0,
+    val inbound: Int = 0,
+    val support: Int = 0,
+    val defect: Int = 0,
+    val release: Int = 0,
+    val finished: Int = 0,
+    val current: Int = 0
+)
+
 data class ProductSnapshot(
     val id: Long,
     val codeNo: Int,
@@ -120,18 +142,37 @@ data class ProductSnapshot(
     val supportUse: Int = 0,
     val shipped: Int = 0,
     val sequenceOpening: Int = 0,
-    val sequenceScrap: Int = 0
+    val sequenceScrap: Int = 0,
+    val places: List<PlaceStockLine> = emptyList(),
+    val foldedFinished: Int = 0,
+    val released: Int = 0
 ) {
     private val split: ProductStockSplit
-        get() = StockCalculator.splitProductStock(
-            opening, produced, shipped, sequenceOpening, consumed, sequenceScrap
-        )
+        get() = if (places.isEmpty()) {
+            StockCalculator.splitProductStock(
+                opening, produced, shipped, sequenceOpening, consumed, sequenceScrap
+            )
+        } else {
+            ProductStockSplit(
+                opening + produced - shipped + released - foldedFinished,
+                places.sumOf { it.current }
+            )
+        }
     val inhouse: Int get() = split.inhouse
     val sequence: Int get() = split.sequence
     val current: Int get() = split.total
     val stockLow: Boolean get() = safetyStock > 0 && inhouse <= safetyStock
-    val sequenceLow: Boolean get() = safetyStock > 0 && sequence <= safetyStock && (sequenceOpening > 0 || shipped > 0)
+    val sequenceLow: Boolean
+        get() = if (places.isEmpty()) {
+            safetyStock > 0 && sequence <= safetyStock && (sequenceOpening > 0 || shipped > 0)
+        } else {
+            safetyStock > 0 && places.any { it.current <= safetyStock && (it.opening > 0 || it.inbound > 0) }
+        }
     val sequenceScrapCost: Double get() = sellPrice * sequenceScrap
+    val compositionUse: Int
+        get() = if (places.isEmpty()) (consumed - supportUse).coerceAtLeast(0) else consumed
+    val warehouseSupport: Int
+        get() = if (places.isEmpty()) supportUse else places.sumOf { it.support }
     val materialCost: Double get() = bom.sumOf { it.lineCost }
     val materialRatio: Double get() = if (sellPrice <= 0) 0.0 else materialCost / sellPrice
     val usageAmount: Double get() = materialCost * produced
@@ -154,6 +195,7 @@ data class FinishedSnapshot(
     val monthPlan: Int,
     val materialCost: Double,
     val productQtys: List<Int> = emptyList(),
+    val placeIds: List<Long> = emptyList(),
     val produced: Int = 0,
     val supportIds: List<Long> = emptyList(),
     val supportNames: List<String> = emptyList(),

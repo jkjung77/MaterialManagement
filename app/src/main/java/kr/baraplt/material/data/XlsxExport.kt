@@ -152,9 +152,13 @@ object XlsxExport {
             add(
                 XlsxWriter.Sheet(
                     "단품출고",
-                    listOf(listOf("일자", "단품", "수량")) +
-                        bundle.sequenceShipments.sortedBy { it.workDate }.map {
-                            listOf(it.workDate, productName[it.productId] ?: it.productId, it.qty)
+                        listOf(listOf("일자", "서열장", "단품", "입고", "반출", "지원", "불량", "메모")) +
+                        bundle.sequenceDays.sortedBy { it.workDate }.map {
+                            val place = bundle.sequencePlaces.firstOrNull { p -> p.id == it.placeId }?.name ?: "서열"
+                            listOf(
+                                it.workDate, place, productName[it.productId] ?: it.productId,
+                                it.inbound, it.releaseQty, it.supportQty, it.defect, it.note
+                            )
                         }
                 )
             )
@@ -207,11 +211,12 @@ object XlsxExport {
             add(
                 XlsxWriter.Sheet(
                     "완제품구성",
-                    listOf(listOf("완제품", "단품", "순번")) +
+                    listOf(listOf("완제품", "단품", "서열장", "순번")) +
                         bundle.composition.sortedWith(compareBy({ it.finishedGoodId }, { it.sortOrder })).map {
                             listOf(
                                 finishedName[it.finishedGoodId] ?: it.finishedGoodId,
                                 productName[it.productId] ?: it.productId,
+                                bundle.sequencePlaces.firstOrNull { place -> place.id == it.placeId }?.name.orEmpty(),
                                 it.sortOrder
                             )
                         }

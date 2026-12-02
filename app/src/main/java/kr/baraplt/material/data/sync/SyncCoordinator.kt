@@ -514,10 +514,24 @@ class SyncCoordinator(
     private suspend fun restoreSnapshot(data: JSONObject) {
         val before = db().exportBundle()
         val incoming = BackupIo.fromJson(data.toString())
+        val places = if (data.has("sequencePlaces")) incoming.sequencePlaces else before.sequencePlaces
+        val days = if (data.has("sequenceDays")) {
+            remapSequenceDays(before.sequencePlaces, places, before.sequenceDays, incoming.sequenceDays)
+        } else {
+            before.sequenceDays
+        }
+        val placeOpenings = if (data.has("sequencePlaceOpenings")) {
+            remapPlaceOpenings(before.sequencePlaces, places, before.sequencePlaceOpenings, incoming.sequencePlaceOpenings)
+        } else {
+            before.sequencePlaceOpenings
+        }
         db().restoreBundle(
             incoming.copy(
                 openings = MonthCarry.keepOtherMonths(incoming.openings, before.openings) { it.yearMonth },
-                productOpenings = MonthCarry.keepOtherMonths(incoming.productOpenings, before.productOpenings) { it.yearMonth }
+                productOpenings = MonthCarry.keepOtherMonths(incoming.productOpenings, before.productOpenings) { it.yearMonth },
+                sequencePlaces = places,
+                sequenceDays = days,
+                sequencePlaceOpenings = placeOpenings
             )
         )
         val after = db().exportBundle()
@@ -547,7 +561,7 @@ class SyncCoordinator(
             next.put(
                 when (item.optString("kind")) {
                     "movement", "delete_movement" -> PendingSyncIds.enrichMovement(item, idToCode, codeToId)
-                    "production", "sequence_shipment", "sequence_scrap" ->
+                    "production", "sequence_shipment", "sequence_scrap", "sequence_day" ->
                         PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
                     else -> item
                 }
@@ -566,6 +580,7 @@ class SyncCoordinator(
         val finishedOutput = JSONArray()
         val sequenceShipments = JSONArray()
         val sequenceScraps = JSONArray()
+        val sequenceDays = JSONArray()
         val bundle = db().exportBundle()
         val idToCode = bundle.materials.associate { it.id to it.codeNo }
         val codeToId = bundle.materials.associate { it.codeNo to it.id }
@@ -582,6 +597,7 @@ class SyncCoordinator(
                 "finished_production" -> finishedOutput.put(item)
                 "sequence_shipment" -> sequenceShipments.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
                 "sequence_scrap" -> sequenceScraps.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
+                "sequence_day" -> sequenceDays.put(PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId))
             }
         }
         if (finishedOutput.length() > 0) body.put("finishedProduction", finishedOutput)
@@ -592,6 +608,7 @@ class SyncCoordinator(
         if (production.length() > 0) body.put("production", production)
         if (sequenceShipments.length() > 0) body.put("sequenceShipments", sequenceShipments)
         if (sequenceScraps.length() > 0) body.put("sequenceScraps", sequenceScraps)
+        if (sequenceDays.length() > 0) body.put("sequenceDays", sequenceDays)
         if (includeMasters) {
             val bundle = JSONObject(BackupIo.toJson(db().exportBundle()))
             body.put("materials", bundle.optJSONArray("materials") ?: JSONArray())
@@ -604,6 +621,8 @@ class SyncCoordinator(
             body.put("productPlans", bundle.optJSONArray("productPlans") ?: JSONArray())
             body.put("monthlyPlans", bundle.optJSONArray("monthlyPlans") ?: JSONArray())
             body.put("productOpenings", bundle.optJSONArray("productOpenings") ?: JSONArray())
+            body.put("sequencePlaces", bundle.optJSONArray("sequencePlaces") ?: JSONArray())
+            body.put("sequencePlaceOpenings", placeOpeningsForSync(db().exportBundle()))
         }
         return body
     }
@@ -638,6 +657,56 @@ class SyncCoordinator(
         }
     }
 
+    private fun placeOpeningsForSync(bundle: kr.baraplt.material.data.repo.BackupBundle): JSONArray {
+        val names = bundle.sequencePlaces.associate { it.id to it.name }
+        val codes = bundle.products.associate { it.id to it.codeNo }
+        val arr = JSONArray()
+        bundle.sequencePlaceOpenings.forEach { row ->
+            arr.put(
+                JSONObject()
+                    .put("placeId", row.placeId)
+                    .put("placeName", names[row.placeId].orEmpty())
+                    .put("productId", row.productId)
+                    .put("codeNo", codes[row.productId] ?: 0)
+                    .put("yearMonth", row.yearMonth)
+                    .put("qty", row.qty)
+            )
+        }
+        return arr
+    }
+
+    private fun remapSequenceDays(
+        beforePlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
+        incomingPlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
+        local: List<kr.baraplt.material.data.entity.SequenceDayEntity>,
+        server: List<kr.baraplt.material.data.entity.SequenceDayEntity>
+    ): List<kr.baraplt.material.data.entity.SequenceDayEntity> {
+        val nameOf = beforePlaces.associate { it.id to it.name }
+        val idOf = incomingPlaces.associate { it.name to it.id }
+        val serverMonths = server.map { it.workDate.take(7) }.toHashSet()
+        val kept = local.filter { it.workDate.take(7) !in serverMonths }.map { day ->
+            val name = nameOf[day.placeId]
+            day.copy(id = 0, placeId = name?.let { idOf[it] } ?: day.placeId)
+        }
+        return server + kept
+    }
+
+    private fun remapPlaceOpenings(
+        beforePlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
+        incomingPlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
+        local: List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity>,
+        server: List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity>
+    ): List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity> {
+        val nameOf = beforePlaces.associate { it.id to it.name }
+        val idOf = incomingPlaces.associate { it.name to it.id }
+        val serverMonths = server.map { it.yearMonth }.toHashSet()
+        val kept = local.filter { it.yearMonth !in serverMonths }.map { row ->
+            val name = nameOf[row.placeId]
+            row.copy(id = 0, placeId = name?.let { idOf[it] } ?: row.placeId)
+        }
+        return server + kept
+    }
+
     companion object {
         /** 동기화는 DB를 통째로 다시 쓰므로 한 번에 하나만 돈다. */
         private val syncLock = Mutex()
@@ -650,6 +719,7 @@ class SyncCoordinator(
             "finished_production",
             "sequence_shipment",
             "sequence_scrap",
+            "sequence_day",
             "delete_movement",
             "delete_material",
             "delete_product",
@@ -730,6 +800,31 @@ class SyncCoordinator(
             .put("codeNo", codeNo)
             .put("workDate", workDate)
             .put("qty", qty)
+
+        fun sequenceDay(
+            placeId: Long,
+            placeName: String,
+            productId: Long,
+            workDate: String,
+            inbound: Int,
+            support: Int,
+            defect: Int,
+            note: String,
+            codeNo: Int = 0,
+            release: Int = 0
+        ) = JSONObject()
+            .put("kind", "sequence_day")
+            .put("clientUid", UUID.randomUUID().toString())
+            .put("placeId", placeId)
+            .put("placeName", placeName)
+            .put("productId", productId)
+            .put("codeNo", codeNo)
+            .put("workDate", workDate)
+            .put("inbound", inbound)
+            .put("support", support)
+            .put("defect", defect)
+            .put("note", note)
+            .put("release", release)
 
         fun sequenceShipment(productId: Long, workDate: String, qty: Int, codeNo: Int = 0) = JSONObject()
             .put("kind", "sequence_shipment")

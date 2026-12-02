@@ -20,6 +20,7 @@ object Routes {
     const val FINISHED_EDIT = "finished_edit"
     const val FINISHED_OUTPUT = "finished_output"
     const val SEQUENCE_SHIP = "sequence_ship"
+    const val SEQUENCE_PLACES = "sequence_places"
     const val SEQUENCE_SCRAP = "sequence_scrap"
     const val ALERT = "alert/{kind}"
     fun alert(kind: String) = "alert/$kind"

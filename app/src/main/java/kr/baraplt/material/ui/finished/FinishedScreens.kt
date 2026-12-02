@@ -81,7 +81,7 @@ fun FinishedListScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Text(
-                "이름을 누르면 구성 단품·단품지원·월계획을 넣고 고칩니다. 완성품 실적을 넣으면 서열 단품 재고가 빠집니다.",
+                "이름을 누르면 구성 단품·단품지원·월계획을 넣고 고칩니다. 구성 단품은 빠질 서열장을 같이 고릅니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
             )
@@ -123,7 +123,11 @@ fun FinishedEditScreen(
     var productQuery by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     val selected = remember {
-        mutableStateListOf<Long>().also { it.addAll(existing?.productIds.orEmpty()) }
+        mutableStateListOf<CompPick>().also { list ->
+            existing?.productIds?.forEachIndexed { index, id ->
+                list.add(CompPick(id, existing.placeIds.getOrNull(index) ?: 0L))
+            }
+        }
     }
     val supportSelected = remember {
         mutableStateListOf<Long>().also { it.addAll(existing?.supportIds.orEmpty()) }
@@ -134,8 +138,8 @@ fun FinishedEditScreen(
     val addScan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
         if (hit != null) {
-            if (hit.id !in selected) {
-                if (selected.size < 30) selected.add(hit.id)
+            if (selected.none { it.productId == hit.id }) {
+                if (selected.size < 30) selected.add(CompPick(hit.id, 0L))
                 else vm.show("구성 단품은 30개까지입니다")
             }
             productQuery = ""
@@ -173,19 +177,42 @@ fun FinishedEditScreen(
             item { SectionTitle("구성 단품 (최대 30) · 선택 ${selected.size}") }
             item {
                 Text(
-                    "고른 구성 단품만 보입니다. 빼려면 누르세요. 더하려면 아래에서 찾거나 바코드를 찍습니다.",
+                    "고른 구성 단품만 보입니다. 단품마다 빠질 서열장을 고르세요. 빼려면 단품 이름을 누르세요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            items(selected.toList(), key = { "sel-$it" }) { id ->
-                val p = products.firstOrNull { it.id == id }
-                FilterChip(
-                    selected = true,
-                    onClick = { selected.remove(id) },
-                    label = { Text(if (p != null) "NO.${p.codeNo} ${p.name}" else "단품 $id") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            items(selected.size, key = { "sel-${selected[it].productId}" }) { index ->
+                val pick = selected[index]
+                val p = products.firstOrNull { it.id == pick.productId }
+                val places = state.workspace?.sequencePlaces.orEmpty()
+                Column {
+                    FilterChip(
+                        selected = true,
+                        onClick = { selected.removeAt(index) },
+                        label = { Text(if (p != null) "NO.${p.codeNo} ${p.name}" else "단품 ${pick.productId}") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (places.isEmpty()) {
+                        Text(
+                            "서열장이 없습니다. 더보기 → 서열장에서 먼저 추가하세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else {
+                        Row {
+                            places.forEach { place ->
+                                TextButton(onClick = { selected[index] = pick.copy(placeId = place.id) }) {
+                                    Text(
+                                        place.name,
+                                        color = if (pick.placeId == place.id) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             item {
                 AppSearchField(
@@ -198,8 +225,9 @@ fun FinishedEditScreen(
             if (productQuery.isBlank()) {
                 item { Text("단품명·번호·바코드로 찾아 추가합니다.", style = MaterialTheme.typography.bodyMedium) }
             } else {
-                val shown = products.filter {
-                    it.id !in selected && ItemMatch.matches(it.codeNo, it.name, productQuery, it.barcode)
+                val shown = products.filter { p ->
+                    selected.none { it.productId == p.id } &&
+                        ItemMatch.matches(p.codeNo, p.name, productQuery, p.barcode)
                 }
                 if (shown.isEmpty()) {
                     item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
@@ -209,7 +237,7 @@ fun FinishedEditScreen(
                         selected = false,
                         onClick = {
                             if (selected.size < 30) {
-                                selected.add(p.id)
+                                selected.add(CompPick(p.id, 0L))
                                 productQuery = ""
                             } else vm.show("구성 단품은 30개까지입니다")
                         },
@@ -221,7 +249,7 @@ fun FinishedEditScreen(
             item { SectionTitle("단품지원 (최대 30) · 선택 ${supportSelected.size}") }
             item {
                 Text(
-                    "완성품 실적에 단품판매단가가 판매금액에 더해지고, 서열 재고에서 빠집니다. 빼려면 누르세요.",
+                    "완성품 실적에 단품판매단가가 판매금액에 더해집니다. 재고는 서열장 지원으로 넣습니다. 빼려면 누르세요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -281,9 +309,9 @@ fun FinishedEditScreen(
                                 name = name.trim(),
                                 sellPrice = parseNumber(price) ?: 0.0
                             ),
-                            selected.map { id ->
-                                val idx = existing?.productIds?.indexOf(id) ?: -1
-                                id to if (idx >= 0) existing!!.qtyAt(idx) else 1
+                            selected.map { pick ->
+                                val idx = existing?.productIds?.indexOf(pick.productId) ?: -1
+                                Triple(pick.productId, if (idx >= 0) existing!!.qtyAt(idx) else 1, pick.placeId)
                             },
                             parseNumber(plan)?.toInt(),
                             supportSelected.map { id ->
@@ -318,3 +346,5 @@ fun FinishedEditScreen(
         )
     }
 }
+
+private data class CompPick(val productId: Long, val placeId: Long)

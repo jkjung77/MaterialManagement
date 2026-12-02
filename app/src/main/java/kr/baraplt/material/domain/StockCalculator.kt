@@ -54,6 +54,33 @@ object StockCalculator {
         return out
     }
 
+    fun placeCurrent(opening: Int, inbound: Int, support: Int, defect: Int, release: Int = 0): Int =
+        opening + inbound - support - defect - release
+
+    /**
+     * 완성품 구성 투입은 장소 순서대로 서열 재고에서 뺀다.
+     * 재고가 없으면 그 장소는 건너뛰고, 남은 수량은 사내에서 충당한다.
+     */
+    fun allocateFinished(
+        places: List<PlaceMove>,
+        finishedUse: Int,
+        assigned: Map<Long, Int> = emptyMap()
+    ): Pair<List<PlaceStockLine>, Int> {
+        var left = finishedUse.coerceAtLeast(0)
+        val lines = places.map { place ->
+            val before = placeCurrent(place.opening, place.inbound, place.support, place.defect, place.release)
+            val fixed = assigned[place.placeId] ?: 0
+            val after = before - fixed
+            val take = if (after > 0 && left > 0) minOf(after, left) else 0
+            left -= take
+            PlaceStockLine(
+                place.placeId, place.name, place.opening, place.inbound,
+                place.support, place.defect, place.release, fixed + take, after - take
+            )
+        }
+        return lines to left
+    }
+
     /** 서열이 부족하면 사내에서 충당해, 서열을 안 쓰던 기존 재고 숫자가 갑자기 안 바뀌게 한다. */
     fun splitProductStock(
         opening: Int,

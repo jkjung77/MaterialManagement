@@ -5,6 +5,9 @@ import kr.baraplt.material.data.entity.FinishedCompositionEntity
 import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.data.entity.FinishedProductionEntity
 import kr.baraplt.material.data.entity.ProductOpeningEntity
+import kr.baraplt.material.data.entity.SequenceDayEntity
+import kr.baraplt.material.data.entity.SequencePlaceEntity
+import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
 import kr.baraplt.material.data.entity.FinishedSupportEntity
@@ -77,7 +80,12 @@ object BackupIo {
         })
         root.put("composition", JSONArray().also { arr ->
             bundle.composition.forEach {
-                arr.put(JSONObject().put("id", it.id).put("finishedGoodId", it.finishedGoodId).put("productId", it.productId).put("sortOrder", it.sortOrder).put("qty", it.qty))
+                val placeName = bundle.sequencePlaces.firstOrNull { place -> place.id == it.placeId }?.name.orEmpty()
+                arr.put(
+                    JSONObject().put("id", it.id).put("finishedGoodId", it.finishedGoodId)
+                        .put("productId", it.productId).put("sortOrder", it.sortOrder).put("qty", it.qty)
+                        .put("placeId", it.placeId).put("placeName", placeName)
+                )
             }
         })
         root.put("monthlyPlans", JSONArray().also { arr ->
@@ -113,6 +121,28 @@ object BackupIo {
                 arr.put(
                     JSONObject().put("id", it.id).put("productId", it.productId)
                         .put("workDate", it.workDate).put("qty", it.qty).put("note", it.note)
+                )
+            }
+        })
+        root.put("sequencePlaces", JSONArray().also { arr ->
+            bundle.sequencePlaces.forEach {
+                arr.put(JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder).put("isActive", it.isActive))
+            }
+        })
+        root.put("sequenceDays", JSONArray().also { arr ->
+            bundle.sequenceDays.forEach {
+                arr.put(
+                    JSONObject().put("id", it.id).put("placeId", it.placeId).put("productId", it.productId)
+                        .put("workDate", it.workDate).put("inbound", it.inbound).put("support", it.supportQty)
+                        .put("defect", it.defect).put("note", it.note).put("release", it.releaseQty)
+                )
+            }
+        })
+        root.put("sequencePlaceOpenings", JSONArray().also { arr ->
+            bundle.sequencePlaceOpenings.forEach {
+                arr.put(
+                    JSONObject().put("id", it.id).put("placeId", it.placeId).put("productId", it.productId)
+                        .put("yearMonth", it.yearMonth).put("qty", it.qty)
                 )
             }
         })
@@ -166,7 +196,10 @@ object BackupIo {
                 FinishedGoodEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice"), it.optBoolean("isActive", true), it.optLong("updatedAt"))
             },
             composition = root.optJSONArray("composition").orEmpty().map {
-                FinishedCompositionEntity(it.optLong("id"), it.optLong("finishedGoodId"), it.optLong("productId"), it.optInt("sortOrder"), it.optInt("qty", 1).coerceAtLeast(1))
+                FinishedCompositionEntity(
+                    it.optLong("id"), it.optLong("finishedGoodId"), it.optLong("productId"),
+                    it.optInt("sortOrder"), it.optInt("qty", 1).coerceAtLeast(1), it.optLong("placeId")
+                )
             },
             monthlyPlans = root.optJSONArray("monthlyPlans").orEmpty().map {
                 MonthlyPlanEntity(it.optLong("id"), it.optLong("finishedGoodId"), it.optString("yearMonth"), it.optInt("qty"))
@@ -190,6 +223,22 @@ object BackupIo {
                 SequenceScrapEntity(
                     it.optLong("id"), it.optLong("productId"), it.optString("workDate"),
                     it.optInt("qty"), it.optString("note")
+                )
+            },
+            sequencePlaces = root.optJSONArray("sequencePlaces").orEmpty().map {
+                SequencePlaceEntity(it.optLong("id"), it.optString("name"), it.optInt("sortOrder"), it.optBoolean("isActive", true))
+            },
+            sequenceDays = root.optJSONArray("sequenceDays").orEmpty().map {
+                SequenceDayEntity(
+                    it.optLong("id"), it.optLong("placeId"), it.optLong("productId"), it.optString("workDate"),
+                    it.optInt("inbound"), it.optInt("support"), it.optInt("defect"), it.optString("note"),
+                    it.optInt("release")
+                )
+            },
+            sequencePlaceOpenings = root.optJSONArray("sequencePlaceOpenings").orEmpty().map {
+                SequencePlaceOpeningEntity(
+                    it.optLong("id"), it.optLong("placeId"), it.optLong("productId"),
+                    it.optString("yearMonth"), it.optInt("qty")
                 )
             },
             finishedSupport = root.optJSONArray("finishedSupport").orEmpty().map {

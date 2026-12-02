@@ -91,8 +91,8 @@ fun ReportScreen(
                 item {
                     val marked = (DailyTrace.activeDays(ws.production.map { DatedQty(it.productId, it.workDate, it.qty) }) +
                         DailyTrace.activeDays(ws.finishedOutput.map { DatedQty(it.finishedGoodId, it.workDate, it.qty) }) +
-                        DailyTrace.activeDays(ws.sequenceShipments.map { DatedQty(it.productId, it.workDate, it.qty) }) +
-                        DailyTrace.activeDays(ws.sequenceScraps.map { DatedQty(it.productId, it.workDate, it.qty) }))
+                        DailyTrace.activeDays(ws.sequenceDays.map { DatedQty(it.productId, it.workDate, it.inbound) }) +
+                        DailyTrace.activeDays(ws.sequenceDays.map { DatedQty(it.productId, it.workDate, it.defect) }))
                         .associateWith { 1 }
                     DayGrid(
                         state.month.year,
@@ -119,12 +119,12 @@ fun ReportScreen(
                     )
                     val shippedThatDay = DailyTrace.onDay(
                         day,
-                        ws.sequenceShipments.map { DatedQty(it.productId, it.workDate, it.qty) },
+                        ws.sequenceDays.map { DatedQty(it.productId, it.workDate, it.inbound) },
                         ws.products.map { TraceItem(it.id, it.codeNo, it.name, it.barcode) }
                     )
                     val scrapThatDay = DailyTrace.onDay(
                         day,
-                        ws.sequenceScraps.map { DatedQty(it.productId, it.workDate, it.qty) },
+                        ws.sequenceDays.map { DatedQty(it.productId, it.workDate, it.defect) },
                         ws.products.map { TraceItem(it.id, it.codeNo, it.name, it.barcode) }
                     )
                     item {
@@ -150,7 +150,7 @@ fun ReportScreen(
                         KeyValue("실적 / 계획", "${p.produced} / ${p.monthPlan}")
                         KeyValue("사내 / 서열", "${p.inhouse} / ${p.sequence}")
                         KeyValue("시작(사내·서열)", "${p.opening} · ${p.sequenceOpening}")
-                        KeyValue("출고 / 완성품 / 단품지원 / 서열폐기", "${p.shipped} / ${p.consumed - p.supportUse} / ${p.supportUse} / ${p.sequenceScrap}")
+                        KeyValue("출고 / 반출 / 완성품 / 지원 / 불량", "${p.shipped} / ${p.released} / ${p.compositionUse} / ${p.warehouseSupport} / ${p.sequenceScrap}")
                         if (p.finishedRefLabel.isNotBlank()) KeyValue("완제품 참고", "${p.finishedRefQty} (${p.finishedRefNote})")
                         KeyValue("판매금액", "${formatMoney(p.salesAmount)}원")
                         KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
