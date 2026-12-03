@@ -104,7 +104,7 @@ fun StocktakeScreen(
                     vm.applyStocktake(counts, reasons.toMap(), vm.todayInMonth())
                     onBack()
                 },
-                enabled = state.role.name == "MANAGER" && state.canEditOps && !submitted,
+                enabled = state.role.name == "MANAGER" && !state.closed && !submitted,
                 modifier = Modifier.fillMaxWidth().padding(16.dp)
             )
         }

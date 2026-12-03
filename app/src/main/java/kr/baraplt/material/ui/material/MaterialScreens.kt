@@ -207,7 +207,7 @@ fun MaterialDetailScreen(
                     if (mv.note.isNotBlank()) {
                         Text(mv.note, style = MaterialTheme.typography.bodyMedium)
                     }
-                    if (state.canEditOps) {
+                    if (state.canEditMovement(mv.type, mv.note)) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -228,9 +228,9 @@ fun MaterialDetailScreen(
                 }
             }
             item {
-                PrimaryButton("입고", enabled = state.canEditOps, onClick = onInbound)
+                PrimaryButton("입고", onClick = onInbound)
                 Spacer(Modifier.height(8.dp))
-                GhostButton("폐기 / 반출", enabled = state.canEditOps, onClick = onScrap)
+                GhostButton("폐기 / 반출", onClick = onScrap)
                 Spacer(Modifier.height(8.dp))
                 if (state.mastersReachable) {
                     GhostButton("기초정보 수정", onClick = onEdit)
@@ -458,6 +458,7 @@ fun MovementScreen(
         listState.animateScrollToItem(0)
     }
     val shown = materials.filter { ItemMatch.matches(it.codeNo, it.name, materialQuery, it.barcode) }
+    val canSave = if (typeName == "INBOUND") state.canSaveInbound else state.canSaveMaterialOut
     AppScreenScaffold(title = if (typeName == "INBOUND") "자재 입고" else "폐기 / 반출", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -465,6 +466,9 @@ fun MovementScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { LockedBanner(state.closed) }
+            if (!state.closed && !canSave) {
+                item { Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.", style = MaterialTheme.typography.bodyMedium) }
+            }
             if (types.size > 1) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -503,7 +507,7 @@ fun MovementScreen(
                             }
                         }
                     }
-                }, enabled = state.canEditOps && !saving)
+                }, enabled = canSave && !saving)
             }
             item { SectionTitle("자재 선택") }
             if (materials.isEmpty()) {

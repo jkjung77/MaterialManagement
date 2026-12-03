@@ -11,7 +11,7 @@ import jwt
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from auth import ACCESS_SECONDS, decode_token, hash_password, issue_tokens, now_ms, verify_password
+from auth import ACCESS_SECONDS, decode_token, hash_password, issue_tokens, now_ms, record_flags, verify_password
 from stock import (
     current_stock,
     days_in_month,
@@ -55,6 +55,25 @@ async def lifespan(app: FastAPI):
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS manager_password_hash TEXT")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_edit_masters BOOLEAN NOT NULL DEFAULT FALSE")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_inbound BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_material_out BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_production BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_sequence BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_finished BOOLEAN NOT NULL DEFAULT TRUE")
+        # 검색만으로 꺼 둔 이름은 새 칸이 기본값 TRUE라, 다섯 칸이 아직 모두 켜져 있을 때만 따라 끈다.
+        await conn.execute(
+            """
+            UPDATE users SET
+                can_record_inbound = FALSE,
+                can_record_material_out = FALSE,
+                can_record_production = FALSE,
+                can_record_sequence = FALSE,
+                can_record_finished = FALSE
+            WHERE can_record = FALSE
+              AND can_record_inbound AND can_record_material_out AND can_record_production
+              AND can_record_sequence AND can_record_finished
+            """
+        )
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_version INT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS masters_until BIGINT NOT NULL DEFAULT 0")
         await conn.execute(
@@ -292,14 +311,31 @@ def require_masters(user) -> JSONResponse | None:
 
 
 def can_record(user) -> bool:
-    return user["role"] == "MANAGER" or bool(user["can_record"])
+    return record_flags(user)["canRecord"]
 
 
-def reject_search_only(uid: str = "") -> dict[str, Any]:
-    body = {"code": "FORBIDDEN", "message": "검색만 가능한 이름입니다"}
+def allows_movement(user, typ: str, note: str = "") -> bool:
+    flags = record_flags(user)
+    if typ == "INBOUND":
+        return flags["canRecordInbound"]
+    if typ == "ADJUST":
+        return user["role"] == "MANAGER"
+    if typ in ("OUTBOUND", "SCRAP"):
+        if flags["canRecordMaterialOut"]:
+            return True
+        return typ == "SCRAP" and str(note).startswith("생산불량") and flags["canRecordProduction"]
+    return flags["canRecord"]
+
+
+def reject_record(uid: str = "", message: str = "이 항목 저장 권한이 없습니다") -> dict[str, Any]:
+    body = {"code": "FORBIDDEN", "message": message}
     if uid:
         body["clientUid"] = uid
     return body
+
+
+def reject_search_only(uid: str = "") -> dict[str, Any]:
+    return reject_record(uid, "검색만 가능한 이름입니다")
 
 
 async def is_closed(pool, workspace_id: int, year_month: str) -> bool:
@@ -679,7 +715,7 @@ async def list_users(request: Request):
     if denied:
         return denied
     rows = await request.app.state.pool.fetch(
-        "SELECT id, name, role, can_edit_masters, can_record, is_active FROM users WHERE workspace_id = $1 ORDER BY role, name",
+        "SELECT * FROM users WHERE workspace_id = $1 ORDER BY role, name",
         user["workspace_id"],
     )
     return ok({
@@ -689,7 +725,7 @@ async def list_users(request: Request):
                 "name": r["name"],
                 "role": r["role"],
                 "canEditMasters": r["role"] == "MANAGER" or bool(r["can_edit_masters"]),
-                "canRecord": r["role"] == "MANAGER" or bool(r["can_record"]),
+                **record_flags(r),
                 "isActive": r["is_active"],
             }
             for r in rows
@@ -708,30 +744,51 @@ async def set_user_permissions(user_id: int, request: Request):
     body, err = await read_json(request)
     if err:
         return err
-    sets: list[str] = []
-    args: list[Any] = []
-    if "canEditMasters" in body:
-        args.append(bool(body.get("canEditMasters")))
-        sets.append(f"can_edit_masters = ${len(args)}")
-    if "canRecord" in body:
-        args.append(bool(body.get("canRecord")))
-        sets.append(f"can_record = ${len(args)}")
-    if not sets:
-        return fail("VALIDATION", "바꿀 권한이 없습니다", 400)
-    args.extend([user_id, user["workspace_id"]])
-    row = await request.app.state.pool.fetchrow(
-        f"UPDATE users SET {', '.join(sets)} "
-        f"WHERE id = ${len(args) - 1} AND workspace_id = ${len(args)} AND role = 'STAFF' "
-        "RETURNING id, name, can_edit_masters, can_record",
-        *args,
+    flag_names = {
+        "canRecordInbound": "can_record_inbound",
+        "canRecordMaterialOut": "can_record_material_out",
+        "canRecordProduction": "can_record_production",
+        "canRecordSequence": "can_record_sequence",
+        "canRecordFinished": "can_record_finished",
+    }
+    current = await request.app.state.pool.fetchrow(
+        "SELECT * FROM users WHERE id = $1 AND workspace_id = $2 AND role = 'STAFF'",
+        user_id,
+        user["workspace_id"],
     )
-    if row is None:
+    if current is None:
         return fail("NOT_FOUND", "담당자를 찾을 수 없습니다", 404)
+    values = {column: bool(current[column]) for column in flag_names.values()}
+    specific = [key for key in flag_names if key in body]
+    if "canRecord" in body and not specific:
+        for column in values:
+            values[column] = bool(body.get("canRecord"))
+    else:
+        for key in specific:
+            values[flag_names[key]] = bool(body.get(key))
+    masters = bool(body.get("canEditMasters")) if "canEditMasters" in body else bool(current["can_edit_masters"])
+    if "canEditMasters" not in body and "canRecord" not in body and not specific:
+        return fail("VALIDATION", "바꿀 권한이 없습니다", 400)
+    any_record = any(values.values())
+    row = await request.app.state.pool.fetchrow(
+        "UPDATE users SET can_edit_masters = $1, can_record = $2, "
+        "can_record_inbound = $3, can_record_material_out = $4, can_record_production = $5, "
+        "can_record_sequence = $6, can_record_finished = $7 "
+        "WHERE id = $8 RETURNING *",
+        masters,
+        any_record,
+        values["can_record_inbound"],
+        values["can_record_material_out"],
+        values["can_record_production"],
+        values["can_record_sequence"],
+        values["can_record_finished"],
+        user_id,
+    )
     return ok({
         "id": row["id"],
         "name": row["name"],
         "canEditMasters": row["can_edit_masters"],
-        "canRecord": row["can_record"],
+        **record_flags(row),
     })
 
 
@@ -918,7 +975,7 @@ async def snapshot(request: Request, yearMonth: str = ""):
             "id": user["id"],
             "role": user["role"],
             "canEditMasters": user["role"] == "MANAGER" or bool(user["can_edit_masters"]),
-            "canRecord": can_record(user),
+            **record_flags(user),
             "mastersUntil": int(user["masters_until"] or 0),
         },
         "users": [{"id": r["id"], "name": r["name"], "role": r["role"]} for r in users],
@@ -1995,8 +2052,8 @@ async def _delete_movement(conn, user, item) -> dict[str, Any]:
     year_month = occurred.isoformat()[:7] if hasattr(occurred, "isoformat") else str(occurred)[:7]
     if await is_closed(conn, wid, year_month):
         return {"code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only()
+    if not allows_movement(user, row["type"], row["note"] or ""):
+        return reject_record(message="이 이력 삭제 권한이 없습니다")
     await conn.execute(
         "DELETE FROM stock_movements WHERE id = $1 AND workspace_id = $2",
         row["id"],
@@ -2027,8 +2084,8 @@ async def _accept_movement(conn, user, item) -> dict[str, Any]:
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], occurred[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only(uid)
+    if not allows_movement(user, typ, str(item.get("note") or "")):
+        return reject_record(uid, "자재 입고 권한이 없습니다" if typ == "INBOUND" else "반출·폐기 권한이 없습니다")
     mat = None
     code_no = int(item.get("codeNo") or 0)
     if code_no > 0:
@@ -2102,8 +2159,8 @@ async def _accept_production(conn, user, item) -> dict[str, Any]:
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only(uid)
+    if not record_flags(user)["canRecordProduction"]:
+        return reject_record(uid, "단품 생산실적 권한이 없습니다")
     pid = int(item.get("productId") or 0)
     prod = None
     code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
@@ -2179,8 +2236,8 @@ async def _accept_finished_production(conn, user, item) -> dict[str, Any]:
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, wid, work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only(uid)
+    if not record_flags(user)["canRecordFinished"]:
+        return reject_record(uid, "완성품 실적 권한이 없습니다")
     fin = None
     code_no = int(item.get("codeNo") or 0)
     if code_no > 0:
@@ -2264,8 +2321,8 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only(uid)
+    if not record_flags(user)["canRecordSequence"]:
+        return reject_record(uid, "출고 서열 권한이 없습니다")
     place_name = str(item.get("placeName") or "").strip()
     place = None
     if place_name:
@@ -2426,7 +2483,7 @@ async def _replace_sequence_places(conn, wid, items):
         )
         return
     await conn.execute(
-        "DELETE FROM sequence_places p WHERE p.workspace_id = $1 AND p.name <> ALL($2::varchar[]) "
+        "DELETE FROM sequence_places p WHERE p.workspace_id = $1 AND NOT (p.name = ANY($2::text[])) "
         "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
         "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id)",
         wid,
@@ -2552,8 +2609,8 @@ async def _accept_product_day_qty(conn, user, item, table: str, note=None) -> di
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
-    if not can_record(user):
-        return reject_search_only(uid)
+    if not record_flags(user)["canRecordSequence"]:
+        return reject_record(uid, "출고 서열 권한이 없습니다")
     pid = int(item.get("productId") or 0)
     prod = None
     code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)

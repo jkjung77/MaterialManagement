@@ -134,8 +134,8 @@ fun FinishedOutputScreen(
                 Column {
                     if (state.closed) {
                         Text("마감된 달은 수정하지 않습니다.")
-                    } else if (!state.canRecord) {
-                        Text("검색만 가능한 이름입니다. 실적은 볼 수 있고, 저장은 되지 않습니다.")
+                    } else if (!state.canSaveFinished) {
+                        Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.")
                     } else {
                         NumberField(qtyText, { qtyText = it }, "완성품 수량")
                         Text(
@@ -149,7 +149,7 @@ fun FinishedOutputScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (state.canEditOps) {
+                        if (state.canSaveFinished) {
                             val q = parseCount(qtyText)
                             if (q == null) {
                                 vm.show("완성품 수량은 0 이상의 정수로 입력하세요")
@@ -159,7 +159,7 @@ fun FinishedOutputScreen(
                         }
                         selectedDay = null
                     }
-                ) { Text(if (state.canEditOps) "저장" else "닫기") }
+                ) { Text(if (state.canSaveFinished) "저장" else "닫기") }
             },
             dismissButton = { TextButton({ selectedDay = null }) { Text("취소") } }
         )

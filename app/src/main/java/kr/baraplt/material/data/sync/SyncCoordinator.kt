@@ -2,6 +2,7 @@ package kr.baraplt.material.data.sync
 
 import kr.baraplt.material.data.BackupIo
 import kr.baraplt.material.data.ItemPhotoStore
+import kr.baraplt.material.data.OpsPermit
 import kr.baraplt.material.data.SettingsStore
 import kr.baraplt.material.data.repo.AppRepository
 import kr.baraplt.material.domain.PhotoStamp
@@ -72,7 +73,7 @@ class SyncCoordinator(
         settings.setTokens(data.accessToken, data.refreshToken)
         settings.setStaffName(data.userName.ifBlank { settings.staffName.first() })
         val role = runCatching { UserRole.valueOf(data.role) }.getOrDefault(UserRole.STAFF)
-        settings.setAccess(role, data.canEditMasters, data.canRecord, data.managerPasswordSet)
+        settings.setAccess(role, data.canEditMasters, data.canRecord, data.managerPasswordSet, data.ops)
     }
 
     suspend fun setManagerPassword(current: String, next: String, confirm: String): String? {
@@ -105,9 +106,22 @@ class SyncCoordinator(
         }
     }
 
-    suspend fun setUserPermission(userId: Long, canEditMasters: Boolean? = null, canRecord: Boolean? = null): String? {
+    suspend fun setUserPermission(
+        userId: Long,
+        canEditMasters: Boolean? = null,
+        canRecord: Boolean? = null,
+        inbound: Boolean? = null,
+        materialOut: Boolean? = null,
+        production: Boolean? = null,
+        sequence: Boolean? = null,
+        finished: Boolean? = null,
+    ): String? {
         val token = requireToken() ?: return "서버에 연결되어 있지 않습니다"
-        return when (val result = api.setUserPermission(token, userId, canEditMasters, canRecord)) {
+        return when (
+            val result = api.setUserPermission(
+                token, userId, canEditMasters, canRecord, inbound, materialOut, production, sequence, finished
+            )
+        ) {
             is ApiResult.Ok -> null
             is ApiResult.Err -> if (result.code == "NETWORK") "서버에 연결할 수 없습니다" else result.message
         }
@@ -239,8 +253,13 @@ class SyncCoordinator(
         return null
     }
 
-    private suspend fun sendPush(token: String, out: Outbox, includeMasters: Boolean): String? {
-        val pushBody = buildPush(out.pending, includeMasters)
+    private suspend fun sendPush(
+        token: String,
+        out: Outbox,
+        includeMasters: Boolean,
+        resendLocalSequence: Boolean = false,
+    ): String? {
+        val pushBody = buildPush(out.pending, includeMasters, resendLocalSequence)
         if (pushBody.length() == 0) return null
         when (val pushed = api.push(token, pushBody)) {
             is ApiResult.Err -> {
@@ -306,7 +325,15 @@ class SyncCoordinator(
         out.pending = PendingAfterImport.dropAlreadyOnServer(out.pending, probe?.optJSONArray("movements"))
         settings.setPendingItems(out.pending)
         val dirtyStamp = settings.mastersDirtyAt()
-        sendPush(token, out, settings.access.first().mastersOpen() && dirtyStamp > 0)?.let { return it }
+        val mastersOpen = settings.access.first().mastersOpen()
+        // 예전 서버는 서열장을 모르고 성공으로 응답했다. 그때 변경 표시가 지워져
+        // 「서버와 맞추기」가 이름을 다시 보내지 않는다. 맞추기에서는 이 폰의 서열을 다시 올린다.
+        sendPush(
+            token,
+            out,
+            includeMasters = mastersOpen && dirtyStamp > 0,
+            resendLocalSequence = mastersOpen,
+        )?.let { return it }
         var pending = out.pending
         val keptNotice = out.notice
         for (i in 0 until pending.length()) {
@@ -435,7 +462,12 @@ class SyncCoordinator(
         val me = snap.optJSONObject("me") ?: return
         val role = runCatching { UserRole.valueOf(me.optString("role")) }.getOrNull() ?: return
         val canRecord = role == UserRole.MANAGER || !me.has("canRecord") || me.optBoolean("canRecord")
-        settings.setAccess(role, role == UserRole.MANAGER || me.optBoolean("canEditMasters"), canRecord)
+        settings.setAccess(
+            role,
+            role == UserRole.MANAGER || me.optBoolean("canEditMasters"),
+            canRecord,
+            ops = OpsPermit.fromUser(me, role.name, canRecord),
+        )
         val left = me.optLong("mastersUntil") - snap.optLong("serverTime")
         settings.setMastersUntil(if (left > 0) System.currentTimeMillis() + left else 0L)
     }
@@ -570,7 +602,11 @@ class SyncCoordinator(
         settings.setPendingItems(next)
     }
 
-    private suspend fun buildPush(pending: JSONArray, includeMasters: Boolean): JSONObject {
+    private suspend fun buildPush(
+        pending: JSONArray,
+        includeMasters: Boolean,
+        resendLocalSequence: Boolean = false,
+    ): JSONObject {
         val body = JSONObject()
         val movements = JSONArray()
         val deletedMats = JSONArray()
@@ -623,6 +659,43 @@ class SyncCoordinator(
             body.put("productOpenings", bundle.optJSONArray("productOpenings") ?: JSONArray())
             body.put("sequencePlaces", bundle.optJSONArray("sequencePlaces") ?: JSONArray())
             body.put("sequencePlaceOpenings", placeOpeningsForSync(db().exportBundle()))
+        }
+        if (resendLocalSequence) {
+            val local = db().exportBundle()
+            if (!includeMasters && local.sequencePlaces.isNotEmpty()) {
+                val places = JSONObject(BackupIo.toJson(local))
+                body.put("sequencePlaces", places.optJSONArray("sequencePlaces") ?: JSONArray())
+                val openings = placeOpeningsForSync(local)
+                if (openings.length() > 0) body.put("sequencePlaceOpenings", openings)
+            }
+            val names = local.sequencePlaces.associate { it.id to it.name }
+            val codes = local.products.associate { it.id to it.codeNo }
+            val seen = HashSet<String>()
+            for (i in 0 until sequenceDays.length()) {
+                val row = sequenceDays.optJSONObject(i) ?: continue
+                seen.add("${row.optString("placeName")}|${row.optInt("codeNo")}|${row.optString("workDate")}")
+            }
+            local.sequenceDays.forEach { day ->
+                val placeName = names[day.placeId].orEmpty()
+                val codeNo = codes[day.productId] ?: 0
+                val key = "$placeName|$codeNo|${day.workDate}"
+                if (placeName.isBlank() || key in seen) return@forEach
+                sequenceDays.put(
+                    sequenceDay(
+                        day.placeId,
+                        placeName,
+                        day.productId,
+                        day.workDate,
+                        day.inbound,
+                        day.supportQty,
+                        day.defect,
+                        day.note,
+                        codeNo,
+                        day.releaseQty,
+                    ),
+                )
+            }
+            if (sequenceDays.length() > 0) body.put("sequenceDays", sequenceDays)
         }
         return body
     }

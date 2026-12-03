@@ -100,7 +100,7 @@ fun HistoryScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     if (mv.note.isNotBlank()) Text(mv.note, style = MaterialTheme.typography.bodyMedium)
-                    if (state.canEditOps) {
+                    if (state.canEditMovement(mv.type, mv.note)) {
                         GhostButton("삭제") { deleting = mv }
                     }
                 }

@@ -143,7 +143,7 @@ fun HomeScreen(
                 if (!state.canRecord) {
                     item {
                         Text(
-                            "이 이름은 검색만 할 수 있습니다. 입고·생산 저장은 실적 입력이 켜진 사람만 합니다.",
+                            "이 이름은 검색만 할 수 있습니다. 저장은 권한이 켜진 화면만 됩니다.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -151,7 +151,7 @@ fun HomeScreen(
                 }
                 item { SectionTitle("오늘 할 일") }
                 item {
-                    PrimaryButton("자재 입고", enabled = state.canEditOps, onClick = onInbound)
+                    PrimaryButton("자재 입고", onClick = onInbound)
                     Spacer(Modifier.height(8.dp))
                     PrimaryButton("단품 생산실적", onClick = onProduction)
                     Spacer(Modifier.height(8.dp))
@@ -160,7 +160,7 @@ fun HomeScreen(
                     PrimaryButton("완성품 실적", onClick = onFinishedOutput)
                     Spacer(Modifier.height(8.dp))
                     TwoCol {
-                        GhostButton("폐기/반출", Modifier.weight(1f), enabled = state.canEditOps, onClick = onScrap)
+                        GhostButton("폐기/반출", Modifier.weight(1f), onClick = onScrap)
                         GhostButton("재고조사", Modifier.weight(1f), onClick = onStocktake)
                     }
                 }

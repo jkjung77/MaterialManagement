@@ -38,6 +38,7 @@ class SettingsStore(private val context: Context) {
     private val screenLabelsKey = stringPreferencesKey("screen_labels")
     private val canEditMastersKey = booleanPreferencesKey("can_edit_masters")
     private val canRecordKey = booleanPreferencesKey("can_record")
+    private val opsPermitKey = stringPreferencesKey("ops_permit")
     private val managerPasswordSetKey = booleanPreferencesKey("manager_password_set")
     private val mastersUntilKey = longPreferencesKey("masters_until")
 
@@ -57,10 +58,13 @@ class SettingsStore(private val context: Context) {
     /** 서버가 정한 권한. 관리책임자가 아니어도 기초정보 수정 권한을 받을 수 있다. */
     val access: Flow<ServerAccess> = context.dataStore.data.map {
         val role = runCatching { UserRole.valueOf(it[roleKey] ?: UserRole.STAFF.name) }.getOrDefault(UserRole.STAFF)
+        val fallback = role == UserRole.MANAGER || (it[canRecordKey] ?: true)
+        val ops = if (role == UserRole.MANAGER) OpsPermit() else OpsPermit.decode(it[opsPermitKey], fallback)
         ServerAccess(
             role = role,
             canEditMasters = role == UserRole.MANAGER || (it[canEditMastersKey] ?: false),
-            canRecord = role == UserRole.MANAGER || (it[canRecordKey] ?: true),
+            canRecord = role == UserRole.MANAGER || ops.any,
+            ops = ops,
             managerPasswordSet = it[managerPasswordSetKey] ?: true,
             mastersUntil = it[mastersUntilKey] ?: 0L
         )
@@ -70,11 +74,19 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[mastersUntilKey] = until }
     }
 
-    suspend fun setAccess(role: UserRole, canEditMasters: Boolean, canRecord: Boolean, managerPasswordSet: Boolean? = null) {
+    suspend fun setAccess(
+        role: UserRole,
+        canEditMasters: Boolean,
+        canRecord: Boolean,
+        managerPasswordSet: Boolean? = null,
+        ops: OpsPermit? = null,
+    ) {
+        val permit = if (role == UserRole.MANAGER) OpsPermit() else (ops ?: OpsPermit.all(canRecord))
         context.dataStore.edit {
             it[roleKey] = role.name
             it[canEditMastersKey] = canEditMasters
-            it[canRecordKey] = canRecord
+            it[canRecordKey] = role == UserRole.MANAGER || permit.any
+            it[opsPermitKey] = permit.encode()
             if (managerPasswordSet != null) it[managerPasswordSetKey] = managerPasswordSet
         }
     }
@@ -218,10 +230,52 @@ class SettingsStore(private val context: Context) {
     }
 }
 
+data class OpsPermit(
+    val inbound: Boolean = true,
+    val materialOut: Boolean = true,
+    val production: Boolean = true,
+    val sequence: Boolean = true,
+    val finished: Boolean = true,
+) {
+    val any: Boolean get() = inbound || materialOut || production || sequence || finished
+
+    fun encode(): String = JSONObject()
+        .put("inbound", inbound)
+        .put("materialOut", materialOut)
+        .put("production", production)
+        .put("sequence", sequence)
+        .put("finished", finished)
+        .toString()
+
+    companion object {
+        fun all(on: Boolean) = OpsPermit(on, on, on, on, on)
+
+        fun decode(raw: String?, fallback: Boolean): OpsPermit {
+            if (raw.isNullOrBlank()) return all(fallback)
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return all(fallback)
+            fun flag(key: String) = if (obj.has(key)) obj.optBoolean(key) else fallback
+            return OpsPermit(flag("inbound"), flag("materialOut"), flag("production"), flag("sequence"), flag("finished"))
+        }
+
+        fun fromUser(user: JSONObject, role: String, canRecord: Boolean): OpsPermit {
+            if (role == "MANAGER") return OpsPermit()
+            fun flag(key: String) = if (user.has(key)) user.optBoolean(key) else canRecord
+            return OpsPermit(
+                flag("canRecordInbound"),
+                flag("canRecordMaterialOut"),
+                flag("canRecordProduction"),
+                flag("canRecordSequence"),
+                flag("canRecordFinished"),
+            )
+        }
+    }
+}
+
 data class ServerAccess(
     val role: UserRole = UserRole.STAFF,
     val canEditMasters: Boolean = false,
     val canRecord: Boolean = true,
+    val ops: OpsPermit = OpsPermit(),
     val managerPasswordSet: Boolean = true,
     val mastersUntil: Long = 0L
 ) {

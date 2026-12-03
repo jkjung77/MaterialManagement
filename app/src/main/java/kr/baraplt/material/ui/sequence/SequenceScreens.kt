@@ -199,7 +199,7 @@ fun SequenceShipScreen(
             text = {
                 Column {
                     if (state.closed) Text("마감된 달은 수정하지 않습니다.")
-                    else if (!state.canRecord) Text("검색만 가능한 이름입니다. 실적은 볼 수 있고, 저장은 되지 않습니다.")
+                    else if (!state.canSaveSequence) Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.")
                     else {
                         NumberField(inboundText, { inboundText = it }, "입고")
                         Spacer(Modifier.height(8.dp))
@@ -222,7 +222,7 @@ fun SequenceShipScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (state.canEditOps) {
+                        if (state.canSaveSequence) {
                             val inbound = parseCount(inboundText)
                             val release = parseCount(releaseText)
                             val support = parseCount(supportText)
@@ -235,7 +235,7 @@ fun SequenceShipScreen(
                         }
                         selectedDay = null
                     }
-                ) { Text(if (state.canEditOps) "저장" else "닫기") }
+                ) { Text(if (state.canSaveSequence) "저장" else "닫기") }
             },
             dismissButton = { TextButton({ selectedDay = null }) { Text("취소") } }
         )

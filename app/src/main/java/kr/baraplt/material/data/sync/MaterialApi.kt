@@ -68,6 +68,11 @@ class MaterialApi(private val baseUrl: String = DEFAULT_BASE) {
                     role = it.optString("role"),
                     canEditMasters = it.optBoolean("canEditMasters"),
                     canRecord = it.optBoolean("canRecord", true),
+                    ops = kr.baraplt.material.data.OpsPermit.fromUser(
+                        it,
+                        it.optString("role"),
+                        it.optBoolean("canRecord", true),
+                    ),
                     isActive = it.optBoolean("isActive", true)
                 )
             }
@@ -77,11 +82,21 @@ class MaterialApi(private val baseUrl: String = DEFAULT_BASE) {
         token: String,
         userId: Long,
         canEditMasters: Boolean? = null,
-        canRecord: Boolean? = null
+        canRecord: Boolean? = null,
+        inbound: Boolean? = null,
+        materialOut: Boolean? = null,
+        production: Boolean? = null,
+        sequence: Boolean? = null,
+        finished: Boolean? = null,
     ): ApiResult<JSONObject> {
         val body = JSONObject()
         if (canEditMasters != null) body.put("canEditMasters", canEditMasters)
         if (canRecord != null) body.put("canRecord", canRecord)
+        if (inbound != null) body.put("canRecordInbound", inbound)
+        if (materialOut != null) body.put("canRecordMaterialOut", materialOut)
+        if (production != null) body.put("canRecordProduction", production)
+        if (sequence != null) body.put("canRecordSequence", sequence)
+        if (finished != null) body.put("canRecordFinished", finished)
         return request(
             "PUT",
             "/workspaces/me/users/$userId/permissions",
@@ -264,6 +279,7 @@ data class LoginData(
     val role: String,
     val canEditMasters: Boolean = false,
     val canRecord: Boolean = true,
+    val ops: kr.baraplt.material.data.OpsPermit = kr.baraplt.material.data.OpsPermit(),
     val managerPasswordSet: Boolean = true
 ) {
     companion object {
@@ -271,6 +287,7 @@ data class LoginData(
             val ws = obj.optJSONObject("workspace") ?: JSONObject()
             val user = obj.optJSONObject("user") ?: JSONObject()
             val role = user.optString("role").ifBlank { "STAFF" }
+            val canRecord = role == "MANAGER" || !user.has("canRecord") || user.optBoolean("canRecord")
             return LoginData(
                 accessToken = obj.optString("accessToken"),
                 refreshToken = obj.optString("refreshToken"),
@@ -278,7 +295,8 @@ data class LoginData(
                 userName = user.optString("name"),
                 role = role,
                 canEditMasters = role == "MANAGER" || user.optBoolean("canEditMasters"),
-                canRecord = role == "MANAGER" || !user.has("canRecord") || user.optBoolean("canRecord"),
+                canRecord = canRecord,
+                ops = kr.baraplt.material.data.OpsPermit.fromUser(user, role, canRecord),
                 managerPasswordSet = obj.optBoolean("managerPasswordSet", true)
             )
         }
@@ -291,6 +309,7 @@ data class WorkspaceUser(
     val role: String,
     val canEditMasters: Boolean,
     val canRecord: Boolean = true,
+    val ops: kr.baraplt.material.data.OpsPermit = kr.baraplt.material.data.OpsPermit(),
     val isActive: Boolean
 )
 

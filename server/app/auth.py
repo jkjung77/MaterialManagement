@@ -25,6 +25,33 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def record_flags(user: dict[str, Any]) -> dict[str, bool]:
+    """담당자 저장 권한. 예전 서버의 can_record만 있으면 다섯 화면이 그 값을 따른다."""
+    manager = user.get("role") == "MANAGER"
+    fallback = bool(user.get("can_record", True))
+
+    def one(column: str) -> bool:
+        if manager:
+            return True
+        if column in user and user[column] is not None:
+            return bool(user[column])
+        return fallback
+
+    inbound = one("can_record_inbound")
+    material_out = one("can_record_material_out")
+    production = one("can_record_production")
+    sequence = one("can_record_sequence")
+    finished = one("can_record_finished")
+    return {
+        "canRecord": manager or inbound or material_out or production or sequence or finished,
+        "canRecordInbound": inbound,
+        "canRecordMaterialOut": material_out,
+        "canRecordProduction": production,
+        "canRecordSequence": sequence,
+        "canRecordFinished": finished,
+    }
+
+
 def issue_tokens(user: dict[str, Any], workspace: dict[str, Any]) -> dict[str, Any]:
     now = int(time.time())
     base = {
@@ -48,7 +75,7 @@ def issue_tokens(user: dict[str, Any], workspace: dict[str, Any]) -> dict[str, A
             "name": user["name"],
             "role": user["role"],
             "canEditMasters": user["role"] == "MANAGER" or bool(user.get("can_edit_masters")),
-            "canRecord": user["role"] == "MANAGER" or bool(user.get("can_record", True)),
+            **record_flags(user),
         },
         "managerPasswordSet": bool(workspace.get("manager_password_hash")),
     }

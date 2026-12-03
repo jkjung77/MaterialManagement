@@ -37,6 +37,7 @@ import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.data.entity.StockMovementEntity
 import kr.baraplt.material.data.repo.Workspace
 import kr.baraplt.material.domain.MovementType
+import kr.baraplt.material.data.OpsPermit
 import kr.baraplt.material.domain.ScreenLabels
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.UserRole
@@ -53,6 +54,7 @@ data class AppUiState(
     val role: UserRole = UserRole.STAFF,
     val mastersGrant: Boolean = false,
     val canRecord: Boolean = true,
+    val ops: OpsPermit = OpsPermit(),
     val managerPasswordSet: Boolean = true,
     val mastersUntil: Long = 0L,
     val staffName: String = "담당자",
@@ -72,12 +74,28 @@ data class AppUiState(
     /** 지금 권한이 없어도 관리자 암호로 열 수 있으면 추가·수정 버튼을 보여 준다. */
     val mastersReachable: Boolean get() = canEditMasters || serverLinked
     val canEditOps: Boolean get() = canRecord && !closed
+    val canSaveInbound: Boolean get() = !closed && (role == UserRole.MANAGER || ops.inbound)
+    val canSaveMaterialOut: Boolean get() = !closed && (role == UserRole.MANAGER || ops.materialOut)
+    val canSaveProduction: Boolean get() = !closed && (role == UserRole.MANAGER || ops.production)
+    val canSaveSequence: Boolean get() = !closed && (role == UserRole.MANAGER || ops.sequence)
+    val canSaveFinished: Boolean get() = !closed && (role == UserRole.MANAGER || ops.finished)
     val canClose: Boolean get() = role == UserRole.MANAGER
+
+    fun canEditMovement(type: String, note: String): Boolean {
+        if (closed) return false
+        if (role == UserRole.MANAGER) return true
+        return when (type) {
+            MovementType.INBOUND.name -> ops.inbound
+            MovementType.OUTBOUND.name -> ops.materialOut
+            MovementType.SCRAP.name -> ops.materialOut || (ops.production && note.startsWith("생산불량"))
+            else -> false
+        }
+    }
 }
 
 private const val NO_MASTERS = "기초정보 수정은 관리자 암호를 넣은 뒤 할 수 있습니다"
 private const val RESUME_SYNC_GAP_MS = 2 * 60 * 1000L
-private const val NO_RECORD = "검색만 가능한 이름입니다. 실적 입력은 관리책임자가 권한에서 켭니다."
+private fun noSave(label: String) = "$label 저장 권한이 없습니다. 관리책임자가 권한에서 켭니다."
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -139,6 +157,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                     role = access.role,
                                     mastersGrant = access.canEditMasters,
                                     canRecord = access.canRecord,
+                                    ops = access.ops,
                                     managerPasswordSet = access.managerPasswordSet,
                                     mastersUntil = access.mastersUntil,
                                     staffName = name,
@@ -469,11 +488,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         userId: Long,
         canEditMasters: Boolean? = null,
         canRecord: Boolean? = null,
+        inbound: Boolean? = null,
+        materialOut: Boolean? = null,
+        production: Boolean? = null,
+        sequence: Boolean? = null,
+        finished: Boolean? = null,
         onResult: (String?) -> Unit
     ) {
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
-                SyncCoordinator(settings, app.container.api, null).setUserPermission(userId, canEditMasters, canRecord)
+                SyncCoordinator(settings, app.container.api, null).setUserPermission(
+                    userId, canEditMasters, canRecord, inbound, materialOut, production, sequence, finished
+                )
             }
             if (err != null) show(err)
             onResult(err)
@@ -675,12 +701,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setFinishedProduction(finishedId: Long, day: Int, qty: Int) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 실적을 수정하지 않습니다")
+            if (!state.canSaveFinished) {
+                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("완성품 실적"))
                 return@launch
             }
             val date = "%s-%02d".format(state.month.value, day)
@@ -762,12 +784,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 실적을 수정하지 않습니다")
+            if (!state.canSaveSequence) {
+                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("출고 서열"))
                 return@launch
             }
             val date = "%s-%02d".format(state.month.value, day)
@@ -789,12 +807,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setSequenceShipment(productId: Long, day: Int, qty: Int) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 실적을 수정하지 않습니다")
+            if (!state.canSaveSequence) {
+                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("출고 서열"))
                 return@launch
             }
             val date = "%s-%02d".format(state.month.value, day)
@@ -809,12 +823,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setSequenceScrap(productId: Long, day: Int, qty: Int, note: String) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 실적을 수정하지 않습니다")
+            if (!state.canSaveSequence) {
+                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("출고 서열"))
                 return@launch
             }
             val date = "%s-%02d".format(state.month.value, day)
@@ -875,13 +885,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                onDone(false)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 입력을 할 수 없습니다")
+            val allowed = if (type == MovementType.INBOUND) state.canSaveInbound else state.canSaveMaterialOut
+            if (!allowed) {
+                show(if (state.closed) "마감된 달은 입력을 할 수 없습니다" else noSave(if (type == MovementType.INBOUND) "자재 입고" else "반출·폐기"))
                 onDone(false)
                 return@launch
             }
@@ -934,12 +940,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMovement(item: StockMovementEntity) {
         viewModelScope.launch {
-            if (!uiState.value.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (uiState.value.closed) {
-                show("마감된 달은 삭제할 수 없습니다")
+            val state = uiState.value
+            if (!state.canEditMovement(item.type, item.note)) {
+                show(if (state.closed) "마감된 달은 삭제할 수 없습니다" else noSave("이 이력"))
                 return@launch
             }
             val mat = uiState.value.workspace?.materials?.firstOrNull { it.id == item.materialId }
@@ -953,12 +956,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun replaceMovement(old: StockMovementEntity, qty: Double, date: String, note: String) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 수정할 수 없습니다")
+            if (!state.canEditMovement(old.type, old.note)) {
+                show(if (state.closed) "마감된 달은 수정할 수 없습니다" else noSave("이 이력"))
                 return@launch
             }
             if (qty < 0.0 || qty.isNaN() || qty.isInfinite()) {
@@ -1018,12 +1017,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setProduction(productId: Long, day: Int, qty: Int, defect: Int = 0) {
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.canRecord) {
-                show(NO_RECORD)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 실적을 수정하지 않습니다")
+            if (!state.canSaveProduction) {
+                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("단품 생산실적"))
                 return@launch
             }
             val date = "%s-%02d".format(state.month.value, day)

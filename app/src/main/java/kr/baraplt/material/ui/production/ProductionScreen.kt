@@ -177,7 +177,7 @@ fun ProductionScreen(
             text = {
                 Column {
                     if (state.closed) Text("마감된 달은 수정하지 않습니다.")
-                    else if (!state.canRecord) Text("검색만 가능한 이름입니다. 실적은 볼 수 있고, 저장은 되지 않습니다.")
+                    else if (!state.canSaveProduction) Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.")
                     else {
                         NumberField(qtyText, { qtyText = it }, "생산수량")
                         NumberField(defectText, { defectText = it }, "불량")
@@ -187,7 +187,7 @@ fun ProductionScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (state.canEditOps) {
+                        if (state.canSaveProduction) {
                             val q = parseCount(qtyText)
                             val defect = parseCount(defectText)
                             if (q == null || defect == null) {
@@ -198,7 +198,7 @@ fun ProductionScreen(
                         }
                         selectedDay = null
                     }
-                ) { Text(if (state.canEditOps) "저장" else "닫기") }
+                ) { Text(if (state.canSaveProduction) "저장" else "닫기") }
             },
             dismissButton = { TextButton({ selectedDay = null }) { Text("취소") } }
         )

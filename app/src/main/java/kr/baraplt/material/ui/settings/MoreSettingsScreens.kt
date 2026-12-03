@@ -382,7 +382,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(16.dp))
                     Text("담당자 권한", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "실적 입력은 입고·폐기·반출·생산 저장입니다. 끄면 검색만 됩니다. 기초정보 수정은 관리자 암호 없이 자재·단품·완제품을 고치는 권한입니다. 처음 들어온 이름은 실적 입력이 켜져 있습니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다.",
+                        "화면마다 저장을 켜고 끕니다. 끈 화면은 보고 검색만 됩니다. 기초정보 수정은 관리자 암호 없이 자재·단품·완제품을 고치는 권한입니다. 처음 들어온 이름은 다섯 화면이 모두 켜져 있습니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -404,46 +404,54 @@ fun SettingsScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(user.name, style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    when {
-                                        user.role == "MANAGER" -> "관리책임자"
-                                        !user.canRecord && user.canEditMasters -> "검색 · 기초정보 수정"
-                                        !user.canRecord -> "검색만"
-                                        user.canEditMasters -> "실적 입력 · 기초정보 수정"
-                                        else -> "실적 입력"
-                                    },
+                                    permitSummary(user),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 if (user.role != "MANAGER") {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("실적 입력", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                        Switch(
-                                            checked = user.canRecord,
-                                            onCheckedChange = { allow ->
-                                                vm.setUserPermission(user.id, canRecord = allow) { err ->
-                                                    if (err == null) {
-                                                        users = users?.map {
-                                                            if (it.id == user.id) it.copy(canRecord = allow) else it
-                                                        }
-                                                    }
+                                    PermitSwitch("기초정보 수정", user.canEditMasters) { allow ->
+                                        vm.setUserPermission(user.id, canEditMasters = allow) { err ->
+                                            if (err == null) {
+                                                users = users?.map {
+                                                    if (it.id == user.id) it.copy(canEditMasters = allow) else it
                                                 }
                                             }
-                                        )
+                                        }
                                     }
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("기초정보 수정", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                        Switch(
-                                            checked = user.canEditMasters,
-                                            onCheckedChange = { allow ->
-                                                vm.setUserPermission(user.id, canEditMasters = allow) { err ->
-                                                    if (err == null) {
-                                                        users = users?.map {
-                                                            if (it.id == user.id) it.copy(canEditMasters = allow) else it
-                                                        }
-                                                    }
-                                                }
+                                    PermitSwitch("자재 입고", user.ops.inbound) { allow ->
+                                        vm.setUserPermission(user.id, inbound = allow) { err ->
+                                            if (err == null) users = users?.map {
+                                                if (it.id == user.id) it.withOps(it.ops.copy(inbound = allow)) else it
                                             }
-                                        )
+                                        }
+                                    }
+                                    PermitSwitch("반출 · 폐기", user.ops.materialOut) { allow ->
+                                        vm.setUserPermission(user.id, materialOut = allow) { err ->
+                                            if (err == null) users = users?.map {
+                                                if (it.id == user.id) it.withOps(it.ops.copy(materialOut = allow)) else it
+                                            }
+                                        }
+                                    }
+                                    PermitSwitch("단품 생산실적", user.ops.production) { allow ->
+                                        vm.setUserPermission(user.id, production = allow) { err ->
+                                            if (err == null) users = users?.map {
+                                                if (it.id == user.id) it.withOps(it.ops.copy(production = allow)) else it
+                                            }
+                                        }
+                                    }
+                                    PermitSwitch("출고 서열", user.ops.sequence) { allow ->
+                                        vm.setUserPermission(user.id, sequence = allow) { err ->
+                                            if (err == null) users = users?.map {
+                                                if (it.id == user.id) it.withOps(it.ops.copy(sequence = allow)) else it
+                                            }
+                                        }
+                                    }
+                                    PermitSwitch("완성품 실적", user.ops.finished) { allow ->
+                                        vm.setUserPermission(user.id, finished = allow) { err ->
+                                            if (err == null) users = users?.map {
+                                                if (it.id == user.id) it.withOps(it.ops.copy(finished = allow)) else it
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -537,7 +545,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.46 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.48 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -592,5 +600,29 @@ fun SettingsScreen(
                 { TextButton({ bomPlan = null }) { Text("취소") } }
             }
         )
+    }
+}
+
+private fun WorkspaceUser.withOps(next: kr.baraplt.material.data.OpsPermit) =
+    copy(ops = next, canRecord = role == "MANAGER" || next.any)
+
+private fun permitSummary(user: WorkspaceUser): String {
+    if (user.role == "MANAGER") return "관리책임자"
+    val on = buildList {
+        if (user.canEditMasters) add("기초정보")
+        if (user.ops.inbound) add("입고")
+        if (user.ops.materialOut) add("반출·폐기")
+        if (user.ops.production) add("생산")
+        if (user.ops.sequence) add("서열")
+        if (user.ops.finished) add("완성품")
+    }
+    return if (on.isEmpty()) "검색만" else on.joinToString(" · ")
+}
+
+@Composable
+private fun PermitSwitch(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onChecked)
     }
 }
