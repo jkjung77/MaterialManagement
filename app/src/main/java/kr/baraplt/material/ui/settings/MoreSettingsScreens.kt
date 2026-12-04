@@ -545,7 +545,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.48 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.49 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -326,8 +326,8 @@ class SyncCoordinator(
         settings.setPendingItems(out.pending)
         val dirtyStamp = settings.mastersDirtyAt()
         val mastersOpen = settings.access.first().mastersOpen()
-        // 예전 서버는 서열장을 모르고 성공으로 응답했다. 그때 변경 표시가 지워져
-        // 「서버와 맞추기」가 이름을 다시 보내지 않는다. 맞추기에서는 이 폰의 서열을 다시 올린다.
+        // 예전 서버는 서열장 이름을 모르고 성공으로 응답했다. 맞추기는 이 폰에만 있는
+        // 이름을 추가한다. 일자 수량은 다시 올리지 않는다. 옛 값이 서버의 최신 실적을 덮는다.
         sendPush(
             token,
             out,
@@ -657,45 +657,18 @@ class SyncCoordinator(
             body.put("productPlans", bundle.optJSONArray("productPlans") ?: JSONArray())
             body.put("monthlyPlans", bundle.optJSONArray("monthlyPlans") ?: JSONArray())
             body.put("productOpenings", bundle.optJSONArray("productOpenings") ?: JSONArray())
-            body.put("sequencePlaces", bundle.optJSONArray("sequencePlaces") ?: JSONArray())
-            body.put("sequencePlaceOpenings", placeOpeningsForSync(db().exportBundle()))
+            val placeJson = bundle.optJSONArray("sequencePlaces") ?: JSONArray()
+            if (placeJson.length() > 0) body.put("sequencePlaces", placeJson)
+            val openings = placeOpeningsForSync(db().exportBundle())
+            if (openings.length() > 0) body.put("sequencePlaceOpenings", openings)
         }
-        if (resendLocalSequence) {
+        if (resendLocalSequence && !includeMasters) {
             val local = db().exportBundle()
-            if (!includeMasters && local.sequencePlaces.isNotEmpty()) {
+            if (local.sequencePlaces.isNotEmpty()) {
                 val places = JSONObject(BackupIo.toJson(local))
+                body.put("sequencePlacesMerge", true)
                 body.put("sequencePlaces", places.optJSONArray("sequencePlaces") ?: JSONArray())
-                val openings = placeOpeningsForSync(local)
-                if (openings.length() > 0) body.put("sequencePlaceOpenings", openings)
             }
-            val names = local.sequencePlaces.associate { it.id to it.name }
-            val codes = local.products.associate { it.id to it.codeNo }
-            val seen = HashSet<String>()
-            for (i in 0 until sequenceDays.length()) {
-                val row = sequenceDays.optJSONObject(i) ?: continue
-                seen.add("${row.optString("placeName")}|${row.optInt("codeNo")}|${row.optString("workDate")}")
-            }
-            local.sequenceDays.forEach { day ->
-                val placeName = names[day.placeId].orEmpty()
-                val codeNo = codes[day.productId] ?: 0
-                val key = "$placeName|$codeNo|${day.workDate}"
-                if (placeName.isBlank() || key in seen) return@forEach
-                sequenceDays.put(
-                    sequenceDay(
-                        day.placeId,
-                        placeName,
-                        day.productId,
-                        day.workDate,
-                        day.inbound,
-                        day.supportQty,
-                        day.defect,
-                        day.note,
-                        codeNo,
-                        day.releaseQty,
-                    ),
-                )
-            }
-            if (sequenceDays.length() > 0) body.put("sequenceDays", sequenceDays)
         }
         return body
     }

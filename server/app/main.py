@@ -2319,8 +2319,6 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
     work_date = str(item.get("workDate") or "")
     if not DATE_RE.match(work_date):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
-    if await is_closed(conn, user["workspace_id"], work_date[:7]):
-        return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
     if not record_flags(user)["canRecordSequence"]:
         return reject_record(uid, "출고 서열 권한이 없습니다")
     place_name = str(item.get("placeName") or "").strip()
@@ -2362,6 +2360,10 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
         prod["id"],
         date.fromisoformat(work_date),
     )
+    if await is_closed(conn, user["workspace_id"], work_date[:7]):
+        if same:
+            return {"clientUid": uid, "serverId": same["id"]}
+        return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
     if inbound == 0 and support == 0 and defect == 0 and release == 0:
         if same:
             await conn.execute("DELETE FROM sequence_days WHERE id = $1", same["id"])
@@ -2458,7 +2460,7 @@ async def _migrate_legacy_sequence(conn):
     )
 
 
-async def _replace_sequence_places(conn, wid, items):
+async def _replace_sequence_places(conn, wid, items, *, delete_missing: bool = True):
     names = []
     for index, item in enumerate(items):
         name = str(item.get("name") or "").strip()
@@ -2474,6 +2476,8 @@ async def _replace_sequence_places(conn, wid, items):
             int(item.get("sortOrder") or index),
             bool(item.get("isActive", True)),
         )
+    if not delete_missing:
+        return
     if not names:
         await conn.execute(
             "DELETE FROM sequence_places p WHERE p.workspace_id = $1 "
@@ -2784,7 +2788,10 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
     if body.get("bom") is not None:
         await _insert_bom(conn, wid, body.get("bom") or [], prod_map, mat_map)
     if "sequencePlaces" in body:
-        await _replace_sequence_places(conn, wid, body.get("sequencePlaces") or [])
+        place_items = body.get("sequencePlaces") or []
+        # 빈 목록은 이름만 있는 서열장을 지운다. 맞추기의 추가 전송은 없는 이름만 넣는다.
+        merge = bool(body.get("sequencePlacesMerge")) or not place_items
+        await _replace_sequence_places(conn, wid, place_items, delete_missing=not merge)
     if body.get("composition") is not None:
         await _insert_composition(conn, wid, body.get("composition") or [], fin_map, prod_map)
     if body.get("finishedSupport") is not None:

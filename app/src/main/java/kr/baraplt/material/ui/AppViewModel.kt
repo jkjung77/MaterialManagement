@@ -966,6 +966,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val mat = state.workspace?.materials?.firstOrNull { it.id == old.materialId }
             val codeNo = mat?.codeNo ?: 0
+            val keptNote = if (
+                old.note.startsWith("생산불량") && !state.canSaveMaterialOut && !note.startsWith("생산불량")
+            ) {
+                old.note
+            } else {
+                note
+            }
             enqueueMovementDelete(old, codeNo)
             repo.deleteMovement(old)
             if (qty == 0.0) {
@@ -982,13 +989,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     qty = qty,
                     unitPrice = old.unitPrice,
                     occurredOn = occurredOn,
-                    note = note,
+                    note = keptNote,
                     createdBy = state.staffName
                 )
             )
             settings.enqueue(
                 SyncCoordinator.movement(
-                    old.materialId, old.type, qty, old.unitPrice, occurredOn, note, codeNo
+                    old.materialId, old.type, qty, old.unitPrice, occurredOn, keptNote, codeNo
                 )
             )
             show("$label $qty 로 고쳤습니다")
