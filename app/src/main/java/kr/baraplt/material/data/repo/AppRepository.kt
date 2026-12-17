@@ -256,6 +256,7 @@ class AppRepository(private val db: AppDatabase) {
                 codeNo = f.codeNo,
                 name = f.name,
                 sellPrice = f.sellPrice,
+                barcode = f.barcode,
                 productIds = ids,
                 productNames = names,
                 monthPlan = finishedPlans.firstOrNull { it.finishedGoodId == f.id }?.qty ?: 0,

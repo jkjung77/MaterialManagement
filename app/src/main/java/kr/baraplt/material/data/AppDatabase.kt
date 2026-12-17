@@ -69,7 +69,7 @@ import kr.baraplt.material.data.entity.FinishedSupportEntity
         SequenceDayEntity::class,
         SequencePlaceOpeningEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -97,9 +97,15 @@ abstract class AppDatabase : RoomDatabase() {
         fun create(context: Context, workspaceId: String): AppDatabase {
             val fileName = resolveFileName(context, workspaceId)
             return Room.databaseBuilder(context, AppDatabase::class.java, fileName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .fallbackToDestructiveMigration()
                 .build()
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE finished_goods ADD COLUMN barcode TEXT NOT NULL DEFAULT ''")
+            }
         }
 
         private val MIGRATION_6_7 = object : Migration(6, 7) {

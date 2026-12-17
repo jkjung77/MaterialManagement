@@ -190,6 +190,7 @@ data class FinishedSnapshot(
     val codeNo: Int,
     val name: String,
     val sellPrice: Double,
+    val barcode: String = "",
     val productIds: List<Long>,
     val productNames: List<String>,
     val monthPlan: Int,

@@ -48,19 +48,32 @@ async def lifespan(app: FastAPI):
         )
         await conn.execute("ALTER TABLE materials ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
+        await conn.execute("ALTER TABLE finished_goods ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS screen_labels TEXT NOT NULL DEFAULT '{}'")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS safety_stock INT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS qty INT NOT NULL DEFAULT 1")
         await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS place_id BIGINT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS manager_password_hash TEXT")
         await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_edit_masters BOOLEAN NOT NULL DEFAULT FALSE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_inbound BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_material_out BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_production BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_sequence BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_finished BOOLEAN NOT NULL DEFAULT TRUE")
-        # 검색만으로 꺼 둔 이름은 새 칸이 기본값 TRUE라, 다섯 칸이 아직 모두 켜져 있을 때만 따라 끈다.
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_inbound BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_material_out BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_production BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_sequence BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS can_record_finished BOOLEAN NOT NULL DEFAULT FALSE")
+        # 이미 만들어진 칸의 기본값만 끈다. 들어 있는 담당자 권한은 바꾸지 않는다.
+        await conn.execute(
+            """
+            ALTER TABLE users
+                ALTER COLUMN can_record SET DEFAULT FALSE,
+                ALTER COLUMN can_record_inbound SET DEFAULT FALSE,
+                ALTER COLUMN can_record_material_out SET DEFAULT FALSE,
+                ALTER COLUMN can_record_production SET DEFAULT FALSE,
+                ALTER COLUMN can_record_sequence SET DEFAULT FALSE,
+                ALTER COLUMN can_record_finished SET DEFAULT FALSE
+            """
+        )
+        # 검색만으로 꺼 둔 이름은 칸이 나중에 붙으며 켜져 있었을 수 있어, 다섯 칸이 아직 모두 켜져 있을 때만 따라 끈다.
         await conn.execute(
             """
             UPDATE users SET
@@ -561,6 +574,14 @@ async def health():
     return {"ok": True, "service": "material", "serverTime": now_ms()}
 
 
+APP_ADS_TXT = "google.com, pub-8340517961568043, DIRECT, f08c47fec0942fa0\n"
+
+
+@app.get("/app-ads.txt")
+async def app_ads_txt():
+    return Response(content=APP_ADS_TXT, media_type="text/plain")
+
+
 async def read_json(request: Request):
     try:
         return await request.json(), None
@@ -598,8 +619,10 @@ async def create_workspace(request: Request):
                 now_ms(),
             )
             user = await conn.fetchrow(
-                "INSERT INTO users (workspace_id, name, role, created_at) "
-                "VALUES ($1, $2, 'MANAGER', $3) RETURNING *",
+                "INSERT INTO users (workspace_id, name, role, created_at, can_edit_masters, can_record, "
+                "can_record_inbound, can_record_material_out, can_record_production, "
+                "can_record_sequence, can_record_finished) "
+                "VALUES ($1, $2, 'MANAGER', $3, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE) RETURNING *",
                 ws["id"],
                 manager_name or "관리자",
                 now_ms(),
@@ -815,8 +838,10 @@ async def login(request: Request):
     )
     if user is None:
         user = await pool.fetchrow(
-            "INSERT INTO users (workspace_id, name, role, created_at) "
-            "VALUES ($1, $2, 'STAFF', $3) RETURNING *",
+            "INSERT INTO users (workspace_id, name, role, created_at, can_record, "
+            "can_record_inbound, can_record_material_out, can_record_production, "
+            "can_record_sequence, can_record_finished) "
+            "VALUES ($1, $2, 'STAFF', $3, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) RETURNING *",
             ws["id"],
             staff_name,
             now_ms(),
@@ -1797,6 +1822,7 @@ def _finished(r) -> dict[str, Any]:
         "codeNo": r["code_no"],
         "name": r["name"],
         "sellPrice": float(r["sell_price"]),
+        "barcode": r["barcode"] or "",
         "isActive": r["is_active"],
         "updatedAt": r["updated_at"],
     }
@@ -2769,18 +2795,22 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
         code_no = int(item.get("codeNo") or 0)
         if code_no <= 0:
             continue
+        sent_barcode = "barcode" in item
         row = await conn.fetchrow(
-            "INSERT INTO finished_goods (workspace_id, code_no, name, sell_price, is_active, updated_at) "
-            "VALUES ($1,$2,$3,$4,$5,$6) "
+            "INSERT INTO finished_goods (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7) "
             "ON CONFLICT (workspace_id, code_no) DO UPDATE SET "
             "name = EXCLUDED.name, sell_price = EXCLUDED.sell_price, "
-            "is_active = EXCLUDED.is_active, updated_at = EXCLUDED.updated_at RETURNING id",
+            "is_active = EXCLUDED.is_active, updated_at = EXCLUDED.updated_at, "
+            "barcode = CASE WHEN $8 THEN EXCLUDED.barcode ELSE finished_goods.barcode END RETURNING id",
             wid,
             code_no,
             str(item.get("name") or ""),
             float(item.get("sellPrice") or 0),
             bool(item.get("isActive", True)),
             int(item.get("updatedAt") or now_ms()),
+            str(item.get("barcode") or ""),
+            sent_barcode,
         )
         old = _id(item)
         if old:
@@ -2870,14 +2900,15 @@ async def _insert_finished(conn, wid, items):
     for item in items:
         old = _id(item)
         row = await conn.fetchrow(
-            "INSERT INTO finished_goods (workspace_id, code_no, name, sell_price, is_active, updated_at) "
-            "VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+            "INSERT INTO finished_goods (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
             wid,
             int(item.get("codeNo") or 0),
             str(item.get("name") or ""),
             float(item.get("sellPrice") or 0),
             bool(item.get("isActive", True)),
             int(item.get("updatedAt") or now_ms()),
+            str(item.get("barcode") or ""),
         )
         if old:
             mapping[old] = row["id"]

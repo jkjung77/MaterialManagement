@@ -23,7 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import kr.baraplt.material.domain.ItemMatch
+import kr.baraplt.material.domain.BarcodeLookup
+import kr.baraplt.material.domain.FinishedSearch
 import kr.baraplt.material.domain.shortItemName
 import kr.baraplt.material.domain.formatMoney
 import kr.baraplt.material.domain.parseCount
@@ -34,6 +35,7 @@ import kr.baraplt.material.ui.components.AppListCard
 import kr.baraplt.material.ui.components.AppScreenScaffold
 import kr.baraplt.material.ui.components.AppSearchField
 import kr.baraplt.material.ui.components.DayGrid
+import kr.baraplt.material.ui.components.rememberBarcodeScan
 import kr.baraplt.material.ui.components.LockedBanner
 import kr.baraplt.material.ui.components.MonthSwitcher
 import kr.baraplt.material.ui.components.NumberField
@@ -49,13 +51,31 @@ fun FinishedOutputScreen(
     onNextMonth: () -> Unit
 ) {
     val finished = state.workspace?.finished.orEmpty()
+    val products = state.workspace?.products.orEmpty()
+    val placeNames = state.workspace?.sequencePlaces.orEmpty().associate { it.id to it.name }
     var query by remember { mutableStateOf("") }
     val filtered = finished.filter {
-        query.isBlank() ||
-            ItemMatch.matches(it.codeNo, it.name, query) ||
-            it.productNames.any { name -> name.contains(query, true) }
+        FinishedSearch.matches(
+            it.codeNo,
+            it.name,
+            it.barcode,
+            FinishedSearch.partsOf(it, products, placeNames),
+            query
+        )
     }
     var finishedId by remember { mutableStateOf(finished.firstOrNull()?.id) }
+    val scan = rememberBarcodeScan(onError = vm::show) { code ->
+        val hit = BarcodeLookup.pick(code, finished, { it.barcode }, { it.codeNo })
+        if (hit != null) {
+            finishedId = hit.id
+            query = ""
+        } else {
+            query = code
+        }
+    }
+    LaunchedEffect(query) {
+        if (filtered.none { it.id == finishedId }) finishedId = filtered.firstOrNull()?.id
+    }
     var selectedDay by remember { mutableStateOf<Int?>(null) }
     var qtyText by remember { mutableStateOf("") }
     val item = finished.firstOrNull { it.id == finishedId }
@@ -81,7 +101,7 @@ fun FinishedOutputScreen(
             MonthSwitcher(state.month.display(), state.closed, onPrevMonth, onNextMonth)
             LockedBanner(state.closed)
             Spacer(Modifier.height(8.dp))
-            AppSearchField(query, { query = it }, "완성품명 / 번호 / 구성 단품")
+            AppSearchField(query, { query = it }, "완성품명 / 번호 / 바코드 / 구성 단품", onScan = scan)
             LazyColumn(
                 Modifier.weight(1f),
                 state = listState,

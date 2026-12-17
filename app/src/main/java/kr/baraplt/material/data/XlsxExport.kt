@@ -204,8 +204,8 @@ object XlsxExport {
             add(
                 XlsxWriter.Sheet(
                     "완제품",
-                    listOf(listOf("번호", "완제품", "판매단가", "사용")) +
-                        bundle.finished.map { listOf(it.codeNo, it.name, it.sellPrice, if (it.isActive) "Y" else "N") }
+                    listOf(listOf("번호", "완제품", "바코드", "판매단가", "사용")) +
+                        bundle.finished.map { listOf(it.codeNo, it.name, it.barcode, it.sellPrice, if (it.isActive) "Y" else "N") }
                 )
             )
             add(

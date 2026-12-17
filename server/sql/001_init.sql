@@ -130,6 +130,7 @@ CREATE TABLE finished_goods (
     sell_price      DOUBLE PRECISION NOT NULL DEFAULT 0,
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at      BIGINT NOT NULL,
+    barcode         TEXT NOT NULL DEFAULT '',
     UNIQUE (workspace_id, code_no)
 );
 

@@ -109,7 +109,8 @@ data class FinishedGoodEntity(
     val name: String,
     val sellPrice: Double = 0.0,
     val isActive: Boolean = true,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val barcode: String = ""
 )
 
 @Entity(

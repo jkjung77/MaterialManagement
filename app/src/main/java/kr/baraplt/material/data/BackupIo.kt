@@ -75,7 +75,7 @@ object BackupIo {
         })
         root.put("finished", JSONArray().also { arr ->
             bundle.finished.forEach {
-                arr.put(JSONObject().put("id", it.id).put("codeNo", it.codeNo).put("name", it.name).put("sellPrice", it.sellPrice).put("isActive", it.isActive).put("updatedAt", it.updatedAt))
+                arr.put(JSONObject().put("id", it.id).put("codeNo", it.codeNo).put("name", it.name).put("sellPrice", it.sellPrice).put("isActive", it.isActive).put("updatedAt", it.updatedAt).put("barcode", it.barcode))
             }
         })
         root.put("composition", JSONArray().also { arr ->
@@ -193,7 +193,7 @@ object BackupIo {
                 ProductPlanEntity(it.optLong("id"), it.optLong("productId"), it.optString("yearMonth"), it.optInt("qty"))
             },
             finished = root.optJSONArray("finished").orEmpty().map {
-                FinishedGoodEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice"), it.optBoolean("isActive", true), it.optLong("updatedAt"))
+                FinishedGoodEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice"), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"))
             },
             composition = root.optJSONArray("composition").orEmpty().map {
                 FinishedCompositionEntity(

@@ -2,8 +2,9 @@ package kr.baraplt.material.ui.finished
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kr.baraplt.material.data.entity.FinishedGoodEntity
 import kr.baraplt.material.domain.BarcodeLookup
+import kr.baraplt.material.domain.FinishedSearch
 import kr.baraplt.material.domain.ItemMatch
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.formatMoney
@@ -64,11 +66,21 @@ fun FinishedListScreen(
     onOutput: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
-    val finished = state.workspace?.finished.orEmpty().filter { item ->
-        query.isBlank() ||
-            item.name.contains(query, true) ||
-            item.codeNo.toString().contains(query) ||
-            item.productNames.any { it.contains(query, true) }
+    val products = state.workspace?.products.orEmpty()
+    val placeNames = state.workspace?.sequencePlaces.orEmpty().associate { it.id to it.name }
+    val all = state.workspace?.finished.orEmpty()
+    val finished = all.filter { item ->
+        FinishedSearch.matches(
+            item.codeNo,
+            item.name,
+            item.barcode,
+            FinishedSearch.partsOf(item, products, placeNames),
+            query
+        )
+    }
+    val scan = rememberBarcodeScan(onError = vm::show) { code ->
+        val hit = BarcodeLookup.pick(code, all, { it.barcode }, { it.codeNo })
+        if (hit != null && state.mastersReachable) onEdit(hit.id) else query = code
     }
     AppScreenScaffold(
         title = "완제품 · 월계획",
@@ -87,15 +99,19 @@ fun FinishedListScreen(
             )
             GhostButton("완성품 실적 입력", onClick = onOutput)
             Spacer(Modifier.height(8.dp))
-            AppSearchField(query, { query = it }, "완제품명 / 번호 / 구성 단품")
+            AppSearchField(query, { query = it }, "완제품명 / 번호 / 바코드 / 구성 단품", onScan = scan)
             LazyColumn(
                 Modifier.weight(1f),
                 contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+            if (finished.isEmpty()) {
+                item { Text("찾는 완제품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+            }
             items(finished, key = { it.id }) { f ->
                 AppCard(onClick = { if (state.mastersReachable) onEdit(f.id) }) {
                     Text("NO.${f.codeNo}  ${f.name}", style = MaterialTheme.typography.titleMedium)
+                    if (f.barcode.isNotBlank()) KeyValue("바코드", f.barcode)
                     KeyValue("월 생산계획", f.monthPlan.toString())
                     KeyValue("이달 실적", "${f.produced} · ${formatMoney(f.salesAmount)}원")
                 }
@@ -105,7 +121,7 @@ fun FinishedListScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FinishedEditScreen(
     state: AppUiState,
@@ -118,6 +134,7 @@ fun FinishedEditScreen(
     val products = state.workspace?.products.orEmpty()
     var code by remember { mutableStateOf(existing?.codeNo?.toString().orEmpty()) }
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
+    var barcode by remember { mutableStateOf(existing?.barcode.orEmpty()) }
     var price by remember { mutableStateOf(existing?.sellPrice?.takeIf { it > 0 }?.let(::formatQtyExact).orEmpty()) }
     var plan by remember { mutableStateOf(existing?.monthPlan?.takeIf { it > 0 }?.toString().orEmpty()) }
     var productQuery by remember { mutableStateOf("") }
@@ -172,6 +189,7 @@ fun FinishedEditScreen(
         ) {
             item { NumberField(code, { code = it }, "완제품번호 (1~${CodeNo.MAX})") }
             item { TextFieldPlain(name, { name = it }, "완제품명(Item)") }
+            item { TextFieldPlain(barcode, { barcode = it.trim().uppercase() }, "바코드 (예: FG12)") }
             item { NumberField(price, { price = it }, "완제품 판매단가", suffix = "원") }
             item { NumberField(plan, { plan = it }, "이달 월 생산계획") }
             item { SectionTitle("구성 단품 (최대 30) · 선택 ${selected.size}") }
@@ -200,7 +218,11 @@ fun FinishedEditScreen(
                             color = MaterialTheme.colorScheme.error
                         )
                     } else {
-                        Row {
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
                             places.forEach { place ->
                                 TextButton(onClick = { selected[index] = pick.copy(placeId = place.id) }) {
                                     Text(
@@ -307,7 +329,8 @@ fun FinishedEditScreen(
                                 id = existing?.id ?: 0,
                                 codeNo = no,
                                 name = name.trim(),
-                                sellPrice = parseNumber(price) ?: 0.0
+                                sellPrice = parseNumber(price) ?: 0.0,
+                                barcode = barcode.trim().uppercase()
                             ),
                             selected.map { pick ->
                                 val idx = existing?.productIds?.indexOf(pick.productId) ?: -1

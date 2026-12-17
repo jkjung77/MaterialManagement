@@ -382,7 +382,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(16.dp))
                     Text("담당자 권한", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "화면마다 저장을 켜고 끕니다. 끈 화면은 보고 검색만 됩니다. 기초정보 수정은 관리자 암호 없이 자재·단품·완제품을 고치는 권한입니다. 처음 들어온 이름은 다섯 화면이 모두 켜져 있습니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다.",
+                        "화면마다 저장을 켜고 끕니다. 끈 화면은 보고 검색만 됩니다. 기초정보 수정은 관리자 암호 없이 자재·단품·완제품을 고치는 권한입니다. 처음 들어온 이름은 다섯 화면이 모두 꺼져 있어 검색만 됩니다. 마감·재고조사 승인·공장 암호는 관리책임자만 합니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -545,7 +545,7 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.49 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.51 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
