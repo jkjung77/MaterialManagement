@@ -15,8 +15,8 @@ android {
         applicationId = "kr.baraplt.material"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "1.1.51"
+        versionCode = 54
+        versionName = "1.1.52"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -97,5 +97,6 @@ dependencies {
     implementation(libs.google.play.services.mlkit.barcode.scanning)
 
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

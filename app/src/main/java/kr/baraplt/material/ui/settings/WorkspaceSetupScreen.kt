@@ -1,5 +1,7 @@
 package kr.baraplt.material.ui.settings
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +35,7 @@ fun WorkspaceSetupScreen(vm: AppViewModel, presetId: String = "") {
     val state by vm.uiState.collectAsState()
     var name by remember(state.staffName) { mutableStateOf(state.staffName) }
     var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
     val settingPasswordOnly = presetId.isNotBlank()
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
@@ -40,6 +43,8 @@ fun WorkspaceSetupScreen(vm: AppViewModel, presetId: String = "") {
         Modifier
             .fillMaxSize()
             .padding(padding)
+            .consumeWindowInsets(padding)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center
@@ -56,7 +61,7 @@ fun WorkspaceSetupScreen(vm: AppViewModel, presetId: String = "") {
         Spacer(Modifier.height(8.dp))
         PasswordField(password, { password = it; error = null }, "공장 암호 (4자 이상)")
         Spacer(Modifier.height(8.dp))
-        PasswordField(confirm, { confirm = it; error = null }, "공장 암호 확인")
+        PasswordField(confirm, { confirm = it; error = null }, "공장 암호 확인 (새 공장일 때)")
         Spacer(Modifier.height(8.dp))
         TextFieldPlain(name, { name = it; error = null }, "사용자 이름")
         if (error != null) {
@@ -64,11 +69,23 @@ fun WorkspaceSetupScreen(vm: AppViewModel, presetId: String = "") {
             Text(error!!, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
         Spacer(Modifier.height(16.dp))
-        PrimaryButton(if (settingPasswordOnly) "암호 저장 후 시작" else "이 공장으로 시작") {
+        PrimaryButton(
+            when {
+                busy -> "입장하는 중…"
+                settingPasswordOnly -> "암호 저장 후 시작"
+                else -> "이 공장으로 시작"
+            },
+            enabled = !busy
+        ) {
+            busy = true
+            val done = { err: String? ->
+                busy = false
+                error = err
+            }
             if (settingPasswordOnly) {
-                vm.setWorkspacePassword(password, confirm, staffName = name) { err -> error = err }
+                vm.setWorkspacePassword(password, confirm, staffName = name, onResult = done)
             } else {
-                vm.joinWorkspace(input, password, confirm, staffName = name) { err -> error = err }
+                vm.joinWorkspace(input, password, confirm.ifBlank { null }, staffName = name, onResult = done)
             }
         }
         if (!settingPasswordOnly) {

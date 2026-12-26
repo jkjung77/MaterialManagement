@@ -157,6 +157,12 @@ object BackupIo {
         return root.toString(2)
     }
 
+    /** 사용자가 고른 파일. 다른 파일을 고르면 빈 자료로 덮이므로 백업이 맞는지 먼저 본다. */
+    fun fromBackup(text: String): BackupBundle {
+        require((JSONObject(text).optJSONArray("materials")?.length() ?: 0) > 0) { "백업 파일이 아닙니다" }
+        return fromJson(text)
+    }
+
     fun fromJson(text: String): BackupBundle {
         val root = JSONObject(text)
         return BackupBundle(
@@ -164,27 +170,27 @@ object BackupIo {
                 MaterialEntity(
                     id = o.optLong("id"), codeNo = o.optInt("codeNo"), name = o.optString("name"),
                     unit = o.optString("unit"), packUnit = o.optString("packUnit"),
-                    unitPrice = o.optDouble("unitPrice"), safetyStock = o.optDouble("safetyStock"),
+                    unitPrice = o.optDouble("unitPrice", 0.0), safetyStock = o.optDouble("safetyStock", 0.0),
                     leadTimeDays = o.optInt("leadTimeDays"), note = o.optString("note"),
                     isActive = o.optBoolean("isActive", true), updatedAt = o.optLong("updatedAt"),
                     barcode = o.optString("barcode")
                 )
             },
             openings = root.optJSONArray("openings").orEmpty().map {
-                OpeningStockEntity(it.optLong("id"), it.optLong("materialId"), it.optString("yearMonth"), it.optDouble("qty"))
+                OpeningStockEntity(it.optLong("id"), it.optLong("materialId"), it.optString("yearMonth"), it.optDouble("qty", 0.0))
             },
             movements = root.optJSONArray("movements").orEmpty().map {
                 StockMovementEntity(
                     it.optLong("id"), it.optLong("materialId"), it.optString("type"),
-                    it.optDouble("qty"), it.optDouble("unitPrice"), it.optString("occurredOn"),
+                    it.optDouble("qty", 0.0), it.optDouble("unitPrice", 0.0), it.optString("occurredOn"),
                     it.optString("note"), it.optLong("createdAt"), it.optString("createdBy")
                 )
             },
             products = root.optJSONArray("products").orEmpty().map {
-                ProductEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice"), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"), it.optInt("safetyStock"))
+                ProductEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice", 0.0), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"), it.optInt("safetyStock"))
             },
             bom = root.optJSONArray("bom").orEmpty().map {
-                ProductBomEntity(it.optLong("id"), it.optLong("productId"), it.optLong("materialId"), it.optDouble("usQty"), it.optInt("sortOrder"))
+                ProductBomEntity(it.optLong("id"), it.optLong("productId"), it.optLong("materialId"), it.optDouble("usQty", 0.0), it.optInt("sortOrder"))
             },
             production = root.optJSONArray("production").orEmpty().map {
                 DailyProductionEntity(it.optLong("id"), it.optLong("productId"), it.optString("workDate"), it.optInt("qty"))
@@ -193,7 +199,7 @@ object BackupIo {
                 ProductPlanEntity(it.optLong("id"), it.optLong("productId"), it.optString("yearMonth"), it.optInt("qty"))
             },
             finished = root.optJSONArray("finished").orEmpty().map {
-                FinishedGoodEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice"), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"))
+                FinishedGoodEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice", 0.0), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"))
             },
             composition = root.optJSONArray("composition").orEmpty().map {
                 FinishedCompositionEntity(

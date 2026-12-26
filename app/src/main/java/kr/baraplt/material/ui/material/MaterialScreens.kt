@@ -1,5 +1,12 @@
 package kr.baraplt.material.ui.material
 
+import kr.baraplt.material.ui.components.rememberLeaveGuard
+import kr.baraplt.material.ui.components.movementLabel
+import kr.baraplt.material.ui.components.TwoCol
+import kr.baraplt.material.ui.components.MovementEditDialog
+import kr.baraplt.material.ui.components.MovementDeleteDialog
+import kr.baraplt.material.ui.components.EDITABLE_MOVEMENT_TYPES
+import kr.baraplt.material.ui.components.DateField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -105,10 +112,22 @@ fun MaterialListScreen(
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilterChip(selected = !onlyAlert, onClick = { onlyAlert = false }, label = { Text("전체 ${state.workspace?.materials?.size ?: 0}") })
-                FilterChip(selected = onlyAlert, onClick = { onlyAlert = true }, label = { Text("경보") })
+                FilterChip(selected = onlyAlert, onClick = { onlyAlert = true }, label = { Text("경보 ${state.workspace?.materials?.count { it.status != StockStatus.OK } ?: 0}") })
             }
             Spacer(Modifier.height(8.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 88.dp)) {
+                if (items.isEmpty()) {
+                    item {
+                        Text(
+                            when {
+                                state.workspace?.materials.isNullOrEmpty() -> "등록된 자재가 없습니다. 오른쪽 아래 + 로 추가하세요."
+                                onlyAlert && query.isBlank() -> "안전재고 이하인 자재가 없습니다."
+                                else -> "찾는 자재가 없습니다."
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
                 items(items, key = { it.id }) { m ->
                     MaterialRow(state.workspaceId, state.photoEpoch, m) { onOpen(m.id) }
                 }
@@ -142,9 +161,6 @@ fun MaterialDetailScreen(
     val guard = rememberMastersGuard(state, vm)
     var confirmDelete by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<StockMovementEntity?>(null) }
-    var editQty by remember { mutableStateOf("") }
-    var editDate by remember { mutableStateOf("") }
-    var editNote by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<StockMovementEntity?>(null) }
     val m = state.workspace?.materials?.firstOrNull { it.id == materialId }
     val lines = state.workspace?.movements.orEmpty()
@@ -159,14 +175,14 @@ fun MaterialDetailScreen(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item { LockedBanner(state.closed) }
+            if (state.closed) item { LockedBanner(true) }
             item {
                 AppCard {
                     ItemPhotoLarge(state.workspaceId, "material", m.codeNo, state.photoEpoch)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text("NO.${m.codeNo}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                            Text(m.name, style = MaterialTheme.typography.headlineMedium)
+                            Text(m.name, style = MaterialTheme.typography.titleLarge)
                         }
                         StatusChip(m.status)
                     }
@@ -188,10 +204,16 @@ fun MaterialDetailScreen(
                     KeyValue("사용금액", "${formatMoney(m.usageAmount)}원")
                 }
             }
+            item {
+                TwoCol {
+                    PrimaryButton("입고", Modifier.weight(1f), onClick = onInbound)
+                    GhostButton("폐기 / 반출", Modifier.weight(1f), onClick = onScrap)
+                }
+            }
             item { SectionTitle("${state.month.display()} 입고 · 폐기 · 반출") }
             item {
                 Text(
-                    "잘못 넣은 수량은 아래 줄에서 고칩니다. 기초정보 수정은 이름과 단가만 바꿉니다.",
+                    "잘못 넣은 수량은 아래 줄에서 고칩니다. 이름·단가·시작재고는 「기초정보 수정」에서 고칩니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -200,7 +222,7 @@ fun MaterialDetailScreen(
                 item { Text("이달 입고·폐기·반출이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
             }
             items(lines, key = { "mv-${it.id}" }) { mv ->
-                val label = runCatching { MovementType.valueOf(mv.type).label }.getOrDefault(mv.type)
+                val label = movementLabel(mv.type)
                 AppCard {
                     Text("$label  ${formatQty(mv.qty)} ${m.unit}", style = MaterialTheme.typography.titleMedium)
                     Text(mv.occurredOn, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -211,12 +233,7 @@ fun MaterialDetailScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = {
-                                    editing = mv
-                                    editQty = plainQty(mv.qty)
-                                    editDate = mv.occurredOn
-                                    editNote = mv.note
-                                },
+                                onClick = { editing = mv },
                                 modifier = Modifier.weight(1f)
                             ) { Text("수정") }
                             OutlinedButton(
@@ -227,12 +244,8 @@ fun MaterialDetailScreen(
                     }
                 }
             }
-            item {
-                PrimaryButton("입고", onClick = onInbound)
-                Spacer(Modifier.height(8.dp))
-                GhostButton("폐기 / 반출", onClick = onScrap)
-                Spacer(Modifier.height(8.dp))
-                if (state.mastersReachable) {
+            if (state.mastersReachable) {
+                item {
                     GhostButton("기초정보 수정", onClick = onEdit)
                     Spacer(Modifier.height(8.dp))
                     GhostButton("자재 삭제") { guard { confirmDelete = true } }
@@ -256,65 +269,17 @@ fun MaterialDetailScreen(
             }
         )
     }
-    val line = editing
-    if (line != null) {
-        val label = runCatching { MovementType.valueOf(line.type).label }.getOrDefault(line.type)
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text("$label 수정") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (line.note.startsWith("생산불량")) {
-                        Text("생산 불량으로 생긴 폐기입니다. 그 날 생산실적을 다시 저장하면 이 수량이 덮입니다.")
-                    }
-                    NumberField(editQty, { editQty = it }, "수량", suffix = m?.unit)
-                    TextFieldPlain(editDate, { editDate = it }, "일자 (YYYY-MM-DD)")
-                    TextFieldPlain(editNote, { editNote = it }, "메모")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val q = parseNumber(editQty)
-                    if (q == null) {
-                        vm.show("수량을 입력하세요")
-                        return@TextButton
-                    }
-                    vm.replaceMovement(line, q, editDate.trim(), editNote.trim())
-                    editing = null
-                }) { Text("저장") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }) { Text("취소") }
-            }
-        )
+    editing?.let { line ->
+        MovementEditDialog(line, m?.unit.orEmpty(), state.month, onDismiss = { editing = null }) { qty, date, note ->
+            vm.replaceMovement(line, qty, date, note)
+        }
     }
-    val doomed = deleting
-    if (doomed != null) {
-        val label = runCatching { MovementType.valueOf(doomed.type).label }.getOrDefault(doomed.type)
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("이 $label 기록을 지울까요?") },
-            text = { Text("${doomed.occurredOn} · ${formatQty(doomed.qty)} ${m?.unit.orEmpty()}") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteMovement(doomed)
-                    deleting = null
-                }) { Text("삭제") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("취소") }
-            }
-        )
+    deleting?.let { line ->
+        MovementDeleteDialog(line, m?.name.orEmpty(), m?.unit.orEmpty(), onDismiss = { deleting = null }) {
+            vm.deleteMovement(line)
+        }
     }
 }
-
-private val EDITABLE_MOVEMENT_TYPES = setOf(
-    MovementType.INBOUND.name,
-    MovementType.SCRAP.name,
-    MovementType.OUTBOUND.name
-)
-
-private fun plainQty(value: Double): String = formatQtyExact(value)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -324,7 +289,8 @@ fun MaterialEditScreen(
     existingId: Long?,
     onBack: () -> Unit
 ) {
-    val existing = state.workspace?.materials?.firstOrNull { it.id == existingId }
+    // 고치는 동안 서버와 맞추면 목록이 바뀐다. 처음 연 내용을 기준으로 삼는다.
+    val existing = remember(existingId) { state.workspace?.materials?.firstOrNull { it.id == existingId } }
     var code by remember { mutableStateOf(existing?.codeNo?.toString().orEmpty()) }
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var barcode by remember { mutableStateOf(existing?.barcode.orEmpty()) }
@@ -339,31 +305,42 @@ fun MaterialEditScreen(
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val guard = rememberMastersGuard(state, vm)
+    val form = listOf(name, barcode, unit, pack, price, safety, lead, opening)
+    val first = remember { form }
+    val leave = rememberLeaveGuard(form != first || pendingPhoto != null || photoRemoved, onBack)
     LaunchedEffect(existingId, existing) {
         if (existing == null && existingId == null && code.isEmpty()) {
             code = vm.nextMaterialNo().toString()
         }
     }
-    AppScreenScaffold(title = if (existing == null) "자재 등록" else "자재 수정", onBack = onBack) { padding ->
+    AppScreenScaffold(title = if (existing == null) "자재 등록" else "자재 수정", onBack = leave) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item { NumberField(code, { code = it }, "자재번호 (1~${CodeNo.MAX})") }
+            item { NumberField(code, { code = it }, "자재번호 (1~${CodeNo.MAX})", integer = true) }
             item { TextFieldPlain(name, { name = it }, "자재명(품목)") }
             item { TextFieldPlain(barcode, { barcode = it.trim().uppercase() }, "바코드 (예: VN05L)") }
             item {
+                Text("단위", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("ea", "kg", "m", "roll").forEach { u ->
+                    (listOf("ea", "kg", "m", "roll") + listOfNotNull(existing?.unit?.takeIf { it.isNotBlank() })).distinct().forEach { u ->
                         FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u) })
                     }
                 }
             }
             item { TextFieldPlain(pack, { pack = it }, "포장단위 (선택)") }
             item { NumberField(price, { price = it }, "단위당 단가", suffix = "원") }
-            item { NumberField(safety, { safety = it }, "안전재고") }
-            item { NumberField(lead, { lead = it }, "리드타임", suffix = "일") }
-            item { NumberField(opening, { opening = it }, "이달 시작재고") }
+            item { NumberField(safety, { safety = it }, "안전재고", suffix = unit) }
+            item { NumberField(lead, { lead = it }, "리드타임", suffix = "일", integer = true) }
+            item { NumberField(
+                    opening,
+                    { opening = it },
+                    if (state.closed) "이달 시작재고 (마감된 달)" else "이달 시작재고",
+                    enabled = !state.closed,
+                    suffix = unit,
+                    allowNegative = true
+                ) }
             item {
                 ItemPhotoEditor(
                     workspaceId = state.workspaceId,
@@ -411,7 +388,8 @@ fun MaterialEditScreen(
                                     leadTimeDays = parseNumber(lead)?.toInt() ?: 0,
                                     barcode = barcode.trim().uppercase()
                                 ),
-                                opening = parseNumber(opening),
+                                // 비우면 0으로 고친 것이다. 새 자재에서 비우면 시작재고를 만들지 않는다.
+                                opening = parseNumber(opening) ?: if (existing != null) 0.0 else null,
                                 photo = ItemPhotoEdit("material", existing?.codeNo, no, pendingPhoto, photoRemoved)
                             )
                             if (ok) onBack() else saving = false
@@ -449,9 +427,10 @@ fun MovementScreen(
     }
     val selected = materials.firstOrNull { it.id == materialId }
     val listState = rememberLazyListState()
+    val unsaved = rememberLeaveGuard(qty.isNotBlank() && !saving, onBack)
     val scan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, materials, { it.barcode }, { it.codeNo })
-        materialQuery = code
+        materialQuery = if (hit != null) "" else code
         if (hit != null) materialId = hit.id else vm.show("바코드 $code 자재를 찾지 못했습니다")
     }
     LaunchedEffect(materialId) {
@@ -459,13 +438,13 @@ fun MovementScreen(
     }
     val shown = materials.filter { ItemMatch.matches(it.codeNo, it.name, materialQuery, it.barcode) }
     val canSave = if (typeName == "INBOUND") state.canSaveInbound else state.canSaveMaterialOut
-    AppScreenScaffold(title = if (typeName == "INBOUND") "자재 입고" else "폐기 / 반출", onBack = onBack) { padding ->
+    AppScreenScaffold(title = if (typeName == "INBOUND") "자재 입고" else "폐기 / 반출", onBack = unsaved) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item { LockedBanner(state.closed) }
+            if (state.closed) item { LockedBanner(true) }
             if (!state.closed && !canSave) {
                 item { Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.", style = MaterialTheme.typography.bodyMedium) }
             }
@@ -479,17 +458,30 @@ fun MovementScreen(
                 }
             }
             item { AppSearchField(materialQuery, { materialQuery = it }, "자재명 / 번호 / 바코드", onScan = scan) }
+            // 찾는 중에는 결과를 검색칸 바로 아래에 보인다.
+            if (materialQuery.isNotBlank()) {
+                if (shown.isEmpty()) {
+                    item { Text("찾는 자재가 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                }
+                items(shown, key = { "find-${it.id}" }) { m ->
+                    MaterialPick(m, m.id == materialId) {
+                        materialId = m.id
+                        materialQuery = ""
+                    }
+                }
+                return@LazyColumn
+            }
             if (selected != null) {
                 item {
                     Text(
-                        "선택: NO.${selected.codeNo}  ${selected.name}",
+                        "선택: NO.${selected.codeNo}  ${selected.name} · 현재고 ${formatQty(selected.current)} ${selected.unit}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
             item { NumberField(qty, { qty = it }, "수량", suffix = selected?.unit) }
-            item { TextFieldPlain(date, { date = it }, "일자 (YYYY-MM-DD)") }
+            item { DateField(date, { date = it }, state.month, "일자") }
             item { TextFieldPlain(note, { note = it }, "메모") }
             item {
                 PrimaryButton("반영", onClick = {
@@ -502,7 +494,7 @@ fun MovementScreen(
                         q == null || q <= 0.0 -> vm.show("수량은 0보다 크게 입력하세요")
                         else -> {
                             saving = true
-                            vm.addMovement(id, type, q, date.trim(), note) { ok ->
+                            vm.addMovement(id, type, q, date, note.trim()) { ok ->
                                 if (ok) onBack() else saving = false
                             }
                         }
@@ -519,20 +511,19 @@ fun MovementScreen(
                     )
                 }
             }
-            if (shown.isEmpty() && materials.isNotEmpty()) {
-                item { Text("찾는 자재가 없습니다.", style = MaterialTheme.typography.bodyMedium) }
-            }
-            items(shown, key = { it.id }) { m ->
-                AppCard(onClick = {
-                    materialId = m.id
-                    materialQuery = ""
-                }) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("NO.${m.codeNo}  ${m.name}", style = MaterialTheme.typography.titleSmall)
-                        if (m.id == materialId) Text("선택됨", color = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            items(materials, key = { it.id }) { m ->
+                MaterialPick(m, m.id == materialId) { materialId = m.id }
             }
         }
     }
+}
+
+@Composable
+private fun MaterialPick(m: MaterialSnapshot, selected: Boolean, onClick: () -> Unit) {
+    AppListCard(
+        title = "NO.${m.codeNo}  ${m.name}",
+        subtitle = "현재고 ${formatQty(m.current)} ${m.unit}",
+        onClick = onClick,
+        trailing = { if (selected) Text("선택됨", color = MaterialTheme.colorScheme.primary) }
+    )
 }

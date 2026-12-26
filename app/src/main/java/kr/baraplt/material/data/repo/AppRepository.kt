@@ -152,8 +152,9 @@ class AppRepository(private val db: AppDatabase) {
             producedByProduct,
             bomByProduct.mapValues { e -> e.value.map { it.materialId to it.usQty } }
         )
+        val movesByMaterial = movements.groupBy { it.materialId }
         val materialSnaps = materials.map { m ->
-            val monthMoves = movements.filter { it.materialId == m.id }
+            val monthMoves = movesByMaterial[m.id].orEmpty()
             fun sum(type: MovementType) = monthMoves.filter { it.type == type.name }.sumOf { it.qty }
             val inboundMoves = monthMoves.filter { it.type == MovementType.INBOUND.name }
             val scrapMoves = monthMoves.filter { it.type == MovementType.SCRAP.name }
@@ -178,6 +179,10 @@ class AppRepository(private val db: AppDatabase) {
             )
         }
         val materialById = materials.associateBy { it.id }
+        val daysByProduct = sequenceDays.groupBy { it.productId }
+        val compsByProduct = comps.groupBy { it.productId }
+        val productPlanOf = productPlans.associate { it.productId to it.qty }
+        val finishedPlanOf = finishedPlans.associate { it.finishedGoodId to it.qty }
         val productSnaps = products.map { p ->
             val lines = bomByProduct[p.id].orEmpty().sortedBy { it.sortOrder }.mapNotNull { line ->
                 val mat = materialById[line.materialId] ?: return@mapNotNull null
@@ -186,7 +191,7 @@ class AppRepository(private val db: AppDatabase) {
             val (placeLines, folded) = if (!usePlaces) {
                 emptyList<kr.baraplt.material.domain.PlaceStockLine>() to 0
             } else {
-                val rows = sequenceDays.filter { it.productId == p.id }
+                val rows = daysByProduct[p.id].orEmpty()
                 val moves = places.map { place ->
                     val mine = rows.filter { it.placeId == place.id }
                     PlaceMove(
@@ -201,7 +206,7 @@ class AppRepository(private val db: AppDatabase) {
                 }
                 val assigned = mutableMapOf<Long, Int>()
                 var unassigned = 0
-                comps.filter { it.productId == p.id }.forEach { line ->
+                compsByProduct[p.id].orEmpty().forEach { line ->
                     val made = finishedMade[line.finishedGoodId] ?: 0
                     val use = made * line.qty.coerceAtLeast(1)
                     if (use == 0) return@forEach
@@ -220,7 +225,7 @@ class AppRepository(private val db: AppDatabase) {
                 sellPrice = p.sellPrice,
                 barcode = p.barcode,
                 bom = lines,
-                monthPlan = productPlans.firstOrNull { it.productId == p.id }?.qty ?: 0,
+                monthPlan = productPlanOf[p.id] ?: 0,
                 produced = producedByProduct[p.id] ?: 0,
                 safetyStock = p.safetyStock,
                 opening = productOpeningMap[p.id] ?: 0,
@@ -235,10 +240,10 @@ class AppRepository(private val db: AppDatabase) {
             )
         }
         val productById = productSnaps.associateBy { it.id }
+        val placeNameOf = places.associate { it.id to it.name }
         val finishedSnaps = finished.map { f ->
             val lines = compByFinished[f.id].orEmpty()
             val ids = lines.map { it.productId }
-            val placeNameOf = places.associate { it.id to it.name }
             val names = lines.map { line ->
                 val base = productById[line.productId]?.name ?: "?"
                 val placeName = placeNameOf[line.placeId]
@@ -259,7 +264,7 @@ class AppRepository(private val db: AppDatabase) {
                 barcode = f.barcode,
                 productIds = ids,
                 productNames = names,
-                monthPlan = finishedPlans.firstOrNull { it.finishedGoodId == f.id }?.qty ?: 0,
+                monthPlan = finishedPlanOf[f.id] ?: 0,
                 materialCost = cost,
                 productQtys = lines.map { it.qty.coerceAtLeast(1) },
                 placeIds = lines.map { it.placeId },
@@ -323,21 +328,23 @@ class AppRepository(private val db: AppDatabase) {
         )
     }
 
+    suspend fun sequencePlaceNames(): List<String> = db.sequencePlaces().getAll().map { it.name }
+
     suspend fun isClosed(month: YearMonthKey): Boolean = db.closes().get(month.value) != null
 
     suspend fun nextMaterialNo(): Int = (db.materials().maxCode() + 1).coerceAtMost(CodeNo.MAX)
     suspend fun nextProductNo(): Int = (db.products().maxCode() + 1).coerceAtMost(CodeNo.MAX)
     suspend fun nextFinishedNo(): Int = (db.finished().maxCode() + 1).coerceAtMost(CodeNo.MAX)
 
-    suspend fun deleteMaterial(id: Long): String? {
+    suspend fun deleteMaterial(id: Long): String? = db.withTransaction {
         val reason = MaterialDeletePolicy.blockReason(
             db.movements().countForMaterial(id),
             db.bom().countForMaterial(id)
         )
-        if (reason != null) return reason
+        if (reason != null) return@withTransaction reason
         db.openings().deleteForMaterial(id)
         db.materials().deleteById(id)
-        return null
+        null
     }
 
     suspend fun saveMaterial(item: MaterialEntity): Long {
@@ -347,7 +354,7 @@ class AppRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun deleteProduct(id: Long): String? {
+    suspend fun deleteProduct(id: Long): String? = db.withTransaction {
         val hasPlaces = db.sequencePlaces().getAll().isNotEmpty()
         val reason = ProductDeletePolicy.blockReason(
             db.production().countForProduct(id),
@@ -357,7 +364,7 @@ class AppRepository(private val db: AppDatabase) {
             if (hasPlaces) 0 else db.sequenceScraps().countForProduct(id),
             db.support().countForProduct(id)
         )
-        if (reason != null) return reason
+        if (reason != null) return@withTransaction reason
         db.bom().deleteForProduct(id)
         db.productPlans().deleteForProduct(id)
         db.productOpenings().deleteForProduct(id)
@@ -366,19 +373,19 @@ class AppRepository(private val db: AppDatabase) {
         db.sequenceDays().deleteForProduct(id)
         db.sequencePlaceOpenings().deleteForProduct(id)
         db.products().deleteById(id)
-        return null
+        null
     }
 
-    suspend fun deleteFinished(id: Long): String? {
-        if (db.finishedProduction().countForFinished(id) > 0) return "완성품 실적을 먼저 지우세요"
+    suspend fun deleteFinished(id: Long): String? = db.withTransaction {
+        if (db.finishedProduction().countForFinished(id) > 0) return@withTransaction "완성품 실적을 먼저 지우세요"
         db.composition().deleteForFinished(id)
         db.support().deleteForFinished(id)
         db.monthlyPlans().deleteForFinished(id)
         db.finished().deleteById(id)
-        return null
+        null
     }
 
-    suspend fun saveProduct(item: ProductEntity, bom: List<ProductBomEntity>): Long {
+    suspend fun saveProduct(item: ProductEntity, bom: List<ProductBomEntity>): Long = db.withTransaction {
         val id = if (item.id == 0L) db.products().insert(item) else {
             db.products().update(item.copy(updatedAt = System.currentTimeMillis()))
             item.id
@@ -387,7 +394,7 @@ class AppRepository(private val db: AppDatabase) {
         if (bom.isNotEmpty()) {
             db.bom().upsertAll(bom.mapIndexed { i, line -> line.copy(id = 0, productId = id, sortOrder = i) })
         }
-        return id
+        id
     }
 
     suspend fun planBomImport(rows: List<List<String>>): BomImport.Plan = withContext(Dispatchers.IO) {
@@ -423,7 +430,7 @@ class AppRepository(private val db: AppDatabase) {
         item: FinishedGoodEntity,
         lines: List<Triple<Long, Int, Long>>,
         support: List<Pair<Long, Int>> = emptyList()
-    ): Long {
+    ): Long = db.withTransaction {
         val id = if (item.id == 0L) db.finished().insert(item) else {
             db.finished().update(item.copy(updatedAt = System.currentTimeMillis()))
             item.id
@@ -450,7 +457,7 @@ class AppRepository(private val db: AppDatabase) {
                 }
             )
         }
-        return id
+        id
     }
 
     suspend fun setFinishedProduction(finishedId: Long, workDate: String, qty: Int) {
@@ -482,10 +489,10 @@ class AppRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun saveSequencePlace(name: String, id: Long = 0): String? {
+    suspend fun saveSequencePlace(name: String, id: Long = 0): String? = db.withTransaction {
         val clean = name.trim()
-        if (clean.isEmpty()) return "장소 이름을 넣으세요"
-        if (db.sequencePlaces().countName(clean, id) > 0) return "같은 이름의 서열장이 있습니다"
+        if (clean.isEmpty()) return@withTransaction "장소 이름을 넣으세요"
+        if (db.sequencePlaces().countName(clean, id) > 0) return@withTransaction "같은 이름의 서열장이 있습니다"
         val existing = db.sequencePlaces().getAll().firstOrNull { it.id == id }
         val order = existing?.sortOrder ?: (db.sequencePlaces().getAll().size)
         db.sequencePlaces().upsert(
@@ -496,14 +503,15 @@ class AppRepository(private val db: AppDatabase) {
                 isActive = existing?.isActive ?: true
             )
         )
-        return null
+        null
     }
 
-    suspend fun deleteSequencePlace(id: Long): String? {
-        if (db.sequenceDays().countForPlace(id) > 0) return "이 서열장 입고·지원·불량을 먼저 지우세요"
-        if (db.sequencePlaceOpenings().countForPlace(id) > 0) return "이 서열장 시작재고를 먼저 지우세요"
+    suspend fun deleteSequencePlace(id: Long): String? = db.withTransaction {
+        if (db.sequenceDays().countForPlace(id) > 0) return@withTransaction "이 서열장 입고·지원·불량을 먼저 지우세요"
+        if (db.sequencePlaceOpenings().countForPlace(id) > 0) return@withTransaction "이 서열장 시작재고를 먼저 0으로 고치세요"
+        db.sequencePlaceOpenings().deleteForPlace(id)
         db.sequencePlaces().delete(id)
-        return null
+        null
     }
 
     suspend fun setSequenceDay(
@@ -534,15 +542,13 @@ class AppRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun setPlaceOpening(placeId: Long, productId: Long, month: YearMonthKey, qty: Int) {
-        if (qty == 0) {
-            val existing = db.sequencePlaceOpenings().forMonth(month.value)
-                .firstOrNull { it.placeId == placeId && it.productId == productId }
-            if (existing != null) db.sequencePlaceOpenings().delete(existing.id)
-            return
-        }
+    suspend fun setPlaceOpening(placeId: Long, productId: Long, month: YearMonthKey, qty: Int) = db.withTransaction {
         val existing = db.sequencePlaceOpenings().forMonth(month.value)
             .firstOrNull { it.placeId == placeId && it.productId == productId }
+        if (qty == 0) {
+            if (existing != null) db.sequencePlaceOpenings().delete(existing.id)
+            return@withTransaction
+        }
         db.sequencePlaceOpenings().upsert(
             SequencePlaceOpeningEntity(
                 id = existing?.id ?: 0,
@@ -558,9 +564,35 @@ class AppRepository(private val db: AppDatabase) {
         db.movements().insert(item)
     }
 
-    suspend fun deleteMovement(item: StockMovementEntity) {
-        db.movements().delete(item)
-    }
+    /**
+     * 서버와 맞추면 행의 id가 바뀐다. 화면에 있던 id로 바로 지우면 다른 이력이 지워질 수 있어
+     * 내용이 같은 행을 찾아 지운다. 이미 없으면 false.
+     */
+    suspend fun deleteMovement(item: StockMovementEntity, materialId: Long = item.materialId): Boolean =
+        db.withTransaction {
+            fun same(row: StockMovementEntity) = row.materialId == materialId && row.type == item.type &&
+                row.qty == item.qty && row.occurredOn == item.occurredOn && row.note == item.note
+            val rows = db.movements().forMonth(item.occurredOn.take(7)).filter(::same)
+            val hit = rows.firstOrNull { it.id == item.id } ?: rows.firstOrNull()
+            if (hit != null) db.movements().delete(hit)
+            hit != null
+        }
+
+    suspend fun movementsNoted(workDate: String, note: String): List<StockMovementEntity> =
+        db.movements().forMonth(workDate.take(7)).filter { it.occurredOn == workDate && it.note == note }
+
+    // 서버와 맞추면 id가 바뀌므로, 화면이 갖고 있던 id 대신 번호로 지금 행을 찾는다. 없으면 null.
+    suspend fun materialIdOf(id: Long, codeNo: Int?): Long? =
+        db.materials().getAll().firstOrNull { if (codeNo != null) it.codeNo == codeNo else it.id == id }?.id
+
+    suspend fun productIdOf(id: Long, codeNo: Int?): Long? =
+        db.products().getAll().firstOrNull { if (codeNo != null) it.codeNo == codeNo else it.id == id }?.id
+
+    suspend fun finishedIdOf(id: Long, codeNo: Int?): Long? =
+        db.finished().getAll().firstOrNull { if (codeNo != null) it.codeNo == codeNo else it.id == id }?.id
+
+    suspend fun placeIdOf(id: Long, name: String?): Long? =
+        db.sequencePlaces().getAll().firstOrNull { if (name != null) it.name == name else it.id == id }?.id
 
     suspend fun setProduction(productId: Long, workDate: String, qty: Int) {
         if (qty <= 0) db.production().delete(productId, workDate)
@@ -585,7 +617,7 @@ class AppRepository(private val db: AppDatabase) {
         notes: Map<Long, String>,
         staffName: String,
         date: String
-    ) {
+    ) = db.withTransaction {
         val workspace = buildWorkspace(month)
         counts.forEach { (materialId, physical) ->
             val snap = workspace.materials.firstOrNull { it.id == materialId } ?: return@forEach
@@ -606,7 +638,7 @@ class AppRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun closeMonth(month: YearMonthKey, staffName: String) {
+    suspend fun closeMonth(month: YearMonthKey, staffName: String) = db.withTransaction {
         val workspace = buildWorkspace(month)
         val next = month.next()
         workspace.materials.forEach { m ->
@@ -673,11 +705,6 @@ class AppRepository(private val db: AppDatabase) {
         sequenceDays = db.sequenceDays().getAll(),
         sequencePlaceOpenings = db.sequencePlaceOpenings().getAll()
         )
-    }
-
-    suspend fun importBundle(bundle: BackupBundle) = withContext(Dispatchers.IO) {
-        db.clearAllTables()
-        if (bundle.materials.isNotEmpty()) db.materials().insertAll(bundle.materials.map { it.copy(id = 0) })
     }
 
     /** 한 번에 바꿔서, 도중에 목록이 비었다가 다시 차며 스크롤이 맨 위로 가는 일이 없게 한다. */
@@ -786,14 +813,6 @@ data class Workspace(
     val sequenceScraps: List<SequenceScrapEntity> = emptyList(),
     val sequencePlaces: List<SequencePlaceEntity> = emptyList(),
     val sequenceDays: List<SequenceDayEntity> = emptyList()
-)
-
-data class Quintuple<A, B, C, D, E>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-    val fifth: E
 )
 
 data class BackupBundle(

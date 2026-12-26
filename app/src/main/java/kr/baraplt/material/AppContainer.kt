@@ -42,5 +42,5 @@ class AppContainer(private val context: Context) {
         }
     }
 
-    fun sync(): SyncCoordinator = SyncCoordinator(settings, api, repository, photoStore)
+    fun sync(): SyncCoordinator = SyncCoordinator(settings, api, repository, photoStore, boundId)
 }

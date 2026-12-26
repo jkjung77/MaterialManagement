@@ -479,8 +479,12 @@ interface SequencePlaceOpeningDao {
     @Query("DELETE FROM sequence_place_openings WHERE productId = :productId")
     suspend fun deleteForProduct(productId: Long)
 
-    @Query("SELECT COUNT(*) FROM sequence_place_openings WHERE placeId = :placeId")
+    /** 마감하면 안 쓰는 서열장에도 0인 행이 생긴다. 0은 재고가 있는 것으로 세지 않는다. */
+    @Query("SELECT COUNT(*) FROM sequence_place_openings WHERE placeId = :placeId AND qty != 0")
     suspend fun countForPlace(placeId: Long): Int
+
+    @Query("DELETE FROM sequence_place_openings WHERE placeId = :placeId")
+    suspend fun deleteForPlace(placeId: Long)
 }
 
 @Dao

@@ -1,12 +1,16 @@
 package kr.baraplt.material.ui.sequence
 
+import androidx.compose.material3.FilterChip
+import kr.baraplt.material.domain.formatInt
+import kr.baraplt.material.ui.components.rememberMastersGuard
+import kr.baraplt.material.ui.components.PrimaryButton
+import kr.baraplt.material.ui.components.KeyValue
+import kr.baraplt.material.ui.components.EntryDialog
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,7 +43,6 @@ import kr.baraplt.material.ui.components.AppListCard
 import kr.baraplt.material.ui.components.AppScreenScaffold
 import kr.baraplt.material.ui.components.AppSearchField
 import kr.baraplt.material.ui.components.DayGrid
-import kr.baraplt.material.ui.components.GhostButton
 import kr.baraplt.material.ui.components.LockedBanner
 import kr.baraplt.material.ui.components.MonthSwitcher
 import kr.baraplt.material.ui.components.NumberField
@@ -66,6 +69,10 @@ fun SequenceShipScreen(
     var query by remember { mutableStateOf("") }
     val filtered = products.filter { ItemMatch.matches(it.codeNo, it.name, query, it.barcode) }
     var productId by remember { mutableStateOf(products.firstOrNull()?.id) }
+    LaunchedEffect(products) {
+        if (products.none { it.id == productId }) productId = products.firstOrNull()?.id
+    }
+    val guard = rememberMastersGuard(state, vm)
     var selectedDay by remember { mutableStateOf<Int?>(null) }
     var inboundText by remember { mutableStateOf("") }
     var releaseText by remember { mutableStateOf("") }
@@ -74,12 +81,12 @@ fun SequenceShipScreen(
     var noteText by remember { mutableStateOf("") }
     val product = products.firstOrNull { it.id == productId }
     val placeLine = product?.places?.firstOrNull { it.placeId == placeId }
-    var openingText by remember(placeId, productId) {
+    var openingText by remember(placeId, productId, state.month, placeLine?.opening) {
         mutableStateOf(placeLine?.opening?.takeIf { it != 0 }?.toString().orEmpty())
     }
     val scan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
-        query = code
+        query = if (hit != null) "" else code
         if (hit != null) productId = hit.id else vm.show("바코드 $code 단품을 찾지 못했습니다")
     }
     val days = state.month.dayCount()
@@ -102,58 +109,59 @@ fun SequenceShipScreen(
     LaunchedEffect(productId, placeId) { listState.animateScrollToItem(0) }
 
     AppScreenScaffold(title = "단품출고(서열)", onBack = onBack) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            Text(
-                "서열장을 고른 뒤 날짜에 입고·반출·지원·불량을 넣습니다. 입고는 사내에서 그 서열장으로 옮기고, 반출은 그 서열장에서 사내로 돌아갑니다. 지원과 불량은 그 서열장 재고에서 빠집니다.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp)
-            )
-            Spacer(Modifier.height(8.dp))
-            MonthSwitcher(state.month.display(), state.closed, onPrevMonth, onNextMonth)
-            LockedBanner(state.closed)
-            if (places.isEmpty()) {
-                Text(
-                    "서열장이 없습니다. 더보기 → 서열장에서 장소 이름을 추가하세요.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(top = 16.dp)
-                )
-                return@Column
-            }
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(places, key = { it.id }) { item ->
-                    TextButton(onClick = { placeId = item.id }) {
-                        Text(
-                            item.name,
-                            color = if (item.id == placeId) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-            AppSearchField(query, { query = it }, "단품명 / 번호 / 바코드", onScan = scan)
             LazyColumn(
-                Modifier.weight(1f),
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 state = listState,
                 contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (product != null && place != null) {
+                item {
+                    Text(
+                        "서열장과 단품을 고르고 날짜를 누릅니다. 입고는 사내에서 서열장으로, 반출은 서열장에서 사내로 옮깁니다. 지원과 불량은 서열장 재고에서 빠집니다.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                item { MonthSwitcher(state.month.display(), state.closed, onPrevMonth, onNextMonth) }
+                if (state.closed) item { LockedBanner(true) }
+                if (places.isEmpty()) {
+                    item { Text("서열장이 없습니다. 더보기 → 서열장에서 장소 이름을 추가하세요.", style = MaterialTheme.typography.bodyLarge) }
+                    return@LazyColumn
+                }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(places, key = { it.id }) { item ->
+                            FilterChip(
+                                selected = item.id == placeId,
+                                onClick = { placeId = item.id },
+                                label = { Text(item.name) }
+                            )
+                        }
+                    }
+                }
+                item(key = "search") { AppSearchField(query, { query = it }, "단품명 / 번호 / 바코드", onScan = scan) }
+                if (products.isEmpty()) {
+                    item { Text("등록된 단품이 없습니다. 더보기 → 단품 기초정보에서 먼저 등록하세요.", style = MaterialTheme.typography.bodyMedium) }
+                    return@LazyColumn
+                }
+                if (query.isBlank() && product != null && place != null) {
                     item {
                         AppCard {
                             Text("${place.name} · ${product.name}", style = MaterialTheme.typography.titleLarge)
+                            KeyValue("${place.name} 현재고", formatInt(placeLine?.current ?: 0))
+                            KeyValue("사내 현재고", formatInt(product.inhouse))
                             Text(
-                                "현재고 ${placeLine?.current ?: 0} · 입고 ${placeLine?.inbound ?: 0} · 반출 ${placeLine?.release ?: 0} · 지원 ${placeLine?.support ?: 0} · 불량 ${placeLine?.defect ?: 0} · 완성품 ${placeLine?.finished ?: 0} · 사내 ${product.inhouse}",
-                                style = MaterialTheme.typography.bodyMedium
+                                "이달 입고 ${formatInt(placeLine?.inbound ?: 0)} · 반출 ${formatInt(placeLine?.release ?: 0)} · 지원 ${formatInt(placeLine?.support ?: 0)} · 불량 ${formatInt(placeLine?.defect ?: 0)} · 완성품 ${formatInt(placeLine?.finished ?: 0)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (state.mastersReachable && !state.closed) {
                                 Spacer(Modifier.height(8.dp))
-                                NumberField(openingText, { openingText = it }, "이 서열장 시작재고")
+                                NumberField(openingText, { openingText = it }, "이 서열장 시작재고", integer = true)
                                 TextButton(onClick = {
                                     val qty = parseCount(openingText)
                                     if (qty == null) vm.show("시작재고는 0 이상의 정수로 입력하세요")
-                                    else vm.setPlaceOpening(place.id, product.id, qty)
+                                    else guard { vm.setPlaceOpening(place.id, product.id, qty) }
                                 }) { Text("시작재고 저장") }
                             }
                             Spacer(Modifier.height(12.dp))
@@ -169,7 +177,7 @@ fun SequenceShipScreen(
                         }
                     }
                 }
-                item { SectionTitle("단품 선택") }
+                if (query.isBlank()) item { SectionTitle("단품 선택") }
                 if (filtered.isEmpty()) {
                     item { Text("찾는 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
                 }
@@ -177,7 +185,7 @@ fun SequenceShipScreen(
                     val line = p.places.firstOrNull { it.placeId == placeId }
                     AppListCard(
                         title = "NO.${p.codeNo}  ${p.name}",
-                        subtitle = "${place?.name ?: "서열"} ${line?.current ?: 0} · 사내 ${p.inhouse} · 입고 ${line?.inbound ?: 0} · 반출 ${line?.release ?: 0} · 지원 ${line?.support ?: 0} · 불량 ${line?.defect ?: 0}",
+                        subtitle = "${place?.name ?: "서열"} ${formatInt(line?.current ?: 0)} · 사내 ${formatInt(p.inhouse)}",
                         onClick = {
                             productId = p.id
                             query = ""
@@ -188,57 +196,40 @@ fun SequenceShipScreen(
                     )
                 }
             }
-        }
     }
 
     val day = selectedDay
     if (day != null && product != null && place != null) {
-        AlertDialog(
-            onDismissRequest = { selectedDay = null },
-            title = { Text("${place.name} · ${shortItemName(product.name)} · ${day}일") },
-            text = {
-                Column {
-                    if (state.closed) Text("마감된 달은 수정하지 않습니다.")
-                    else if (!state.canSaveSequence) Text("이 화면은 볼 수 있고, 저장은 되지 않습니다.")
-                    else {
-                        NumberField(inboundText, { inboundText = it }, "입고")
-                        Spacer(Modifier.height(8.dp))
-                        NumberField(releaseText, { releaseText = it }, "반출")
-                        Spacer(Modifier.height(8.dp))
-                        NumberField(supportText, { supportText = it }, "지원")
-                        Spacer(Modifier.height(8.dp))
-                        NumberField(defectText, { defectText = it }, "불량")
-                        Spacer(Modifier.height(8.dp))
-                        TextFieldPlain(noteText, { noteText = it }, "메모")
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "입고는 사내에서 이 서열장으로 옮깁니다. 반출은 이 서열장에서 빠져 사내 재고에 들어갑니다. 지원과 불량은 이 서열장 재고에서 빠집니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+        EntryDialog(
+            title = "${place.name} · ${shortItemName(product.name)} · ${day}일",
+            locked = when {
+                state.closed -> "마감된 달이라 볼 수만 있습니다."
+                !state.canSaveSequence -> "저장 권한이 없어 볼 수만 있습니다."
+                else -> null
+            },
+            summary = "입고 ${inboundText.ifBlank { "0" }} · 반출 ${releaseText.ifBlank { "0" }} · " +
+                "지원 ${supportText.ifBlank { "0" }} · 불량 ${defectText.ifBlank { "0" }}" +
+                if (noteText.isBlank()) "" else "\n$noteText",
+            onDismiss = { selectedDay = null },
+            onSave = {
+                val inbound = parseCount(inboundText)
+                val release = parseCount(releaseText)
+                val support = parseCount(supportText)
+                val defect = parseCount(defectText)
+                if (inbound == null || release == null || support == null || defect == null) {
+                    vm.show("입고, 반출, 지원, 불량은 0 이상의 정수로 입력하세요")
+                } else {
+                    vm.setSequenceDay(place.id, product.id, day, inbound, support, defect, noteText.trim(), release)
+                    selectedDay = null
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (state.canSaveSequence) {
-                            val inbound = parseCount(inboundText)
-                            val release = parseCount(releaseText)
-                            val support = parseCount(supportText)
-                            val defect = parseCount(defectText)
-                            if (inbound == null || release == null || support == null || defect == null) {
-                                vm.show("입고, 반출, 지원, 불량은 0 이상의 정수로 입력하세요")
-                                return@TextButton
-                            }
-                            vm.setSequenceDay(place.id, product.id, day, inbound, support, defect, noteText, release)
-                        }
-                        selectedDay = null
-                    }
-                ) { Text(if (state.canSaveSequence) "저장" else "닫기") }
-            },
-            dismissButton = { TextButton({ selectedDay = null }) { Text("취소") } }
-        )
+            }
+        ) {
+            NumberField(inboundText, { inboundText = it }, "입고 (사내 → ${place.name})", integer = true)
+            NumberField(releaseText, { releaseText = it }, "반출 (${place.name} → 사내)", integer = true)
+            NumberField(supportText, { supportText = it }, "지원", integer = true)
+            NumberField(defectText, { defectText = it }, "불량", integer = true)
+            TextFieldPlain(noteText, { noteText = it }, "메모")
+        }
     }
 }
 
@@ -277,7 +268,7 @@ fun SequenceScrapScreen(
             item {
                 AppCard {
                     Text("이달 합계", style = MaterialTheme.typography.titleMedium)
-                    Text("$totalQty · ${formatMoney(totalCost)}원", style = MaterialTheme.typography.headlineMedium)
+                    Text("${formatInt(totalQty)}개 · ${formatMoney(totalCost)}원", style = MaterialTheme.typography.titleLarge)
                 }
             }
             if (byDay.isEmpty()) {
@@ -292,7 +283,7 @@ fun SequenceScrapScreen(
                         title = if (product != null) "NO.${product.codeNo}  ${product.name}" else "단품 ${line.productId}",
                         subtitle = listOfNotNull(
                             placeName[line.placeId] ?: "서열",
-                            "${line.defect} · 소손 ${formatMoney(cost)}원",
+                            "${formatInt(line.defect)}개 · 소손 ${formatMoney(cost)}원",
                             line.note.takeIf { it.isNotBlank() }
                         ).joinToString(" · ")
                     )
@@ -309,6 +300,7 @@ fun SequencePlacesScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit
     var name by remember { mutableStateOf("") }
     var editingId by remember { mutableStateOf<Long?>(null) }
     var editingName by remember { mutableStateOf("") }
+    val guard = rememberMastersGuard(state, vm)
     AppScreenScaffold(title = "서열장", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
@@ -317,7 +309,7 @@ fun SequencePlacesScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit
         ) {
             item {
                 Text(
-                    "장소 이름으로 서열장을 추가합니다. 단품출고할 때 그 서열장을 고릅니다.",
+                    "단품을 보내는 장소입니다. 이름을 누르면 바꾸거나 지울 수 있고, 실적이나 시작재고가 있으면 지울 수 없습니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -328,10 +320,13 @@ fun SequencePlacesScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit
             items(places, key = { it.id }) { place ->
                 AppListCard(
                     title = place.name,
-                    subtitle = "이름을 바꾸거나 지울 수 있습니다. 실적이 있으면 지울 수 없습니다.",
-                    onClick = {
-                        editingId = place.id
-                        editingName = place.name
+                    onClick = if (!state.mastersReachable) null else {
+                        {
+                            guard {
+                                editingId = place.id
+                                editingName = place.name
+                            }
+                        }
                     }
                 )
             }
@@ -339,8 +334,8 @@ fun SequencePlacesScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit
                 item { SectionTitle("서열장 추가") }
                 item { TextFieldPlain(name, { name = it }, "장소 이름") }
                 item {
-                    GhostButton("추가", modifier = Modifier.fillMaxWidth()) {
-                        vm.saveSequencePlace(name) { ok -> if (ok) name = "" }
+                    PrimaryButton("추가", enabled = name.isNotBlank()) {
+                        guard { vm.saveSequencePlace(name) { ok -> if (ok) name = "" } }
                     }
                 }
             }
@@ -350,7 +345,7 @@ fun SequencePlacesScreen(state: AppUiState, vm: AppViewModel, onBack: () -> Unit
     if (editId != null) {
         AlertDialog(
             onDismissRequest = { editingId = null },
-            title = { Text("서열장 이름") },
+            title = { Text("서열장 수정") },
             text = { TextFieldPlain(editingName, { editingName = it }, "장소 이름") },
             confirmButton = {
                 Row {

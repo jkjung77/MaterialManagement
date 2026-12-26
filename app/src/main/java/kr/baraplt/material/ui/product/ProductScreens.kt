@@ -1,5 +1,7 @@
 package kr.baraplt.material.ui.product
 
+import kr.baraplt.material.domain.formatInt
+import kr.baraplt.material.ui.components.rememberLeaveGuard
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -38,7 +40,6 @@ import kr.baraplt.material.domain.ItemMatch
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.formatMoney
 import kr.baraplt.material.domain.formatPct
-import kr.baraplt.material.domain.formatQty
 import kr.baraplt.material.domain.formatQtyExact
 import kr.baraplt.material.domain.parseNumber
 import kr.baraplt.material.ui.AppUiState
@@ -93,16 +94,24 @@ fun ProductListScreen(
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            contentPadding = PaddingValues(bottom = 88.dp)
         ) {
             item { AppSearchField(query, { query = it }, "단품명 / 번호 / 바코드", onScan = scan) }
+            if (items.isEmpty()) {
+                item {
+                    Text(
+                        if (state.workspace?.products.isNullOrEmpty()) "등록된 단품이 없습니다. 오른쪽 아래 + 로 추가하세요."
+                        else "찾는 단품이 없습니다.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
             items(items, key = { it.id }) { p ->
                 AppListCard(
                     title = "NO.${p.codeNo}  ${p.name}",
                     subtitle = listOfNotNull(
-                        "이달 ${p.produced} / 계획 ${p.monthPlan}",
-                        "사내 ${p.inhouse} · 서열 ${p.sequence}",
-                        p.finishedRefLabel.takeIf { it.isNotBlank() },
+                        "이달 ${formatInt(p.produced)} / 계획 ${formatInt(p.monthPlan)}",
+                        "사내 ${formatInt(p.inhouse)} · 서열 ${formatInt(p.sequence)}",
                         "자재비 ${formatMoney(p.materialCost)}원 · ${formatPct(p.materialRatio)}"
                     ).joinToString(" · "),
                     onClick = { onOpen(p.id) },
@@ -128,7 +137,10 @@ fun ProductDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     val p = state.workspace?.products?.firstOrNull { it.id == productId }
     AppScreenScaffold(title = p?.name ?: "단품", onBack = onBack) { padding ->
-        if (p == null) return@AppScreenScaffold
+        if (p == null) {
+            Text("단품을 찾을 수 없습니다", Modifier.padding(padding).padding(16.dp))
+            return@AppScreenScaffold
+        }
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -136,47 +148,55 @@ fun ProductDetailScreen(
             item {
                 AppCard {
                     ItemPhotoLarge(state.workspaceId, "product", p.codeNo, state.photoEpoch)
-                    Text("NO.${p.codeNo}  ${p.name}", style = MaterialTheme.typography.headlineMedium)
+                    Text("NO.${p.codeNo}  ${p.name}", style = MaterialTheme.typography.titleLarge)
                     if (p.barcode.isNotBlank()) KeyValue("바코드", p.barcode)
                     Spacer(Modifier.height(8.dp))
                     KeyValue("판매단가", "${formatMoney(p.sellPrice)}원")
                     KeyValue("단품자재비용", "${formatMoney(p.materialCost)}원")
                     KeyValue("자재비율", formatPct(p.materialRatio))
-                    KeyValue("월 생산계획", p.monthPlan.toString())
+                    KeyValue("월 생산계획", formatInt(p.monthPlan))
                     if (p.finishedRefLabel.isNotBlank()) {
-                        KeyValue("완제품 참고", "${p.finishedRefQty} (${p.finishedRefNote})")
+                        KeyValue("완제품 참고", "${formatInt(p.finishedRefQty)} (${p.finishedRefNote})")
                     }
-                    KeyValue("이달 실적", p.produced.toString())
-                    KeyValue("사내 시작재고", p.opening.toString())
-                    KeyValue("서열 시작재고", p.sequenceOpening.toString())
-                    KeyValue("단품출고(서열)", p.shipped.toString())
-                    KeyValue("완성품 구성", p.compositionUse.toString())
-                    KeyValue("서열 지원", p.warehouseSupport.toString())
-                    KeyValue("서열 불량", p.sequenceScrap.toString())
-                    KeyValue("사내 현재고", p.inhouse.toString())
-                    KeyValue("서열 현재고", p.sequence.toString())
-                    KeyValue("단품 합계", p.current.toString())
+                    KeyValue("이달 실적", formatInt(p.produced))
+                    KeyValue("사내 시작재고", formatInt(p.opening))
+                    KeyValue("서열 시작재고", formatInt(p.sequenceOpening))
+                    KeyValue("단품출고(서열)", formatInt(p.shipped))
+                    KeyValue("완성품 구성", formatInt(p.compositionUse))
+                    KeyValue("서열 지원", formatInt(p.warehouseSupport))
+                    KeyValue("서열 불량", formatInt(p.sequenceScrap))
+                    KeyValue("사내 현재고", formatInt(p.inhouse))
+                    KeyValue("서열 현재고", formatInt(p.sequence))
+                    KeyValue("단품 합계", formatInt(p.current))
                     for (place in p.places) {
                         KeyValue(
                             place.name,
                             "현재 ${place.current} · 입고 ${place.inbound} · 반출 ${place.release} · 지원 ${place.support} · 불량 ${place.defect}"
                         )
                     }
-                    KeyValue("안전재고", if (p.safetyStock > 0) p.safetyStock.toString() else "-")
+                    KeyValue("안전재고", if (p.safetyStock > 0) formatInt(p.safetyStock) else "-")
                     KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
                 }
             }
+            item { PrimaryButton("생산실적 입력", onClick = onProduction) }
             item { SectionTitle("투입자재 BOM (${p.bom.size}/30)") }
+            if (p.bom.isEmpty()) {
+                item {
+                    Text(
+                        "투입자재가 없습니다. 생산실적을 넣어도 자재가 빠지지 않습니다.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
             items(p.bom, key = { it.materialId }) { line ->
                 AppCard {
                     Text("NO.${line.materialNo}  ${line.materialName}", style = MaterialTheme.typography.titleSmall)
                     Text("US ${formatQtyExact(line.usQty)} ${line.unit} · ${formatMoney(line.lineCost)}원", style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            item {
-                PrimaryButton("생산실적 입력", onClick = onProduction)
-                if (state.mastersReachable) {
-                    Spacer(Modifier.height(8.dp))
+            if (state.mastersReachable) {
+                item {
                     GhostButton("기초정보 수정", onClick = onEdit)
                     Spacer(Modifier.height(8.dp))
                     GhostButton("이 단품 복사해서 새로 만들기", onClick = onCopy)
@@ -221,8 +241,9 @@ fun ProductEditScreen(
     copyFromId: Long? = null,
     onBack: () -> Unit
 ) {
-    val existing = state.workspace?.products?.firstOrNull { it.id == existingId }
-    val source = existing ?: state.workspace?.products?.firstOrNull { it.id == copyFromId }
+    // 고치는 동안 서버와 맞추면 목록이 바뀐다. 처음 연 내용을 기준으로 삼는다.
+    val existing = remember(existingId) { state.workspace?.products?.firstOrNull { it.id == existingId } }
+    val source = existing ?: remember(copyFromId) { state.workspace?.products?.firstOrNull { it.id == copyFromId } }
     val materials = state.workspace?.materials.orEmpty()
     var code by remember { mutableStateOf(existing?.codeNo?.toString().orEmpty()) }
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
@@ -242,6 +263,9 @@ fun ProductEditScreen(
     }
     val scope = rememberCoroutineScope()
     val guard = rememberMastersGuard(state, vm)
+    val form = listOf(name, barcode, price, plan, safety, opening) + bom.map { "${it.materialId}:${it.us}" }
+    val first = remember { form }
+    val leave = rememberLeaveGuard(form != first || pendingPhoto != null || photoRemoved, onBack)
     LaunchedEffect(existingId) {
         if (existing == null && code.isEmpty()) code = vm.nextProductNo().toString()
     }
@@ -252,7 +276,7 @@ fun ProductEditScreen(
             copying -> "단품 복사 등록"
             else -> "단품 등록"
         },
-        onBack = onBack
+        onBack = leave
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -267,13 +291,26 @@ fun ProductEditScreen(
                     )
                 }
             }
-            item { NumberField(code, { code = it }, "단품번호 (1~${CodeNo.MAX})") }
+            item { NumberField(code, { code = it }, "단품번호 (1~${CodeNo.MAX})", integer = true) }
             item { TextFieldPlain(name, { name = it }, "제품명(단품)") }
             item { TextFieldPlain(barcode, { barcode = it.trim().uppercase() }, "바코드 (예: VN05L)") }
             item { NumberField(price, { price = it }, "단품판매단가", suffix = "원") }
-            item { NumberField(plan, { plan = it }, "이달 생산계획") }
-            item { NumberField(safety, { safety = it }, "안전재고") }
-            item { NumberField(opening, { opening = it }, "이달 사내 시작재고") }
+            item { NumberField(
+                    plan,
+                    { plan = it },
+                    if (state.closed) "이달 생산계획 (마감된 달)" else "이달 생산계획",
+                    enabled = !state.closed,
+                    integer = true
+                ) }
+            item { NumberField(safety, { safety = it }, "안전재고", integer = true) }
+            item { NumberField(
+                    opening,
+                    { opening = it },
+                    if (state.closed) "이달 사내 시작재고 (마감된 달)" else "이달 사내 시작재고",
+                    enabled = !state.closed,
+                    integer = true,
+                    allowNegative = true
+                ) }
             item {
                 Text(
                     "서열 시작재고는 단품출고에서 서열장별로 넣습니다.",
@@ -328,13 +365,13 @@ fun ProductEditScreen(
                     } else if (found.size > 8) {
                         Text("더 입력하면 목록이 줄어듭니다.", style = MaterialTheme.typography.bodySmall)
                     }
-                    NumberField(row.us, { bom[index] = row.copy(us = it) }, "US 사용량")
+                    NumberField(row.us, { bom[index] = row.copy(us = it) }, "US 사용량", suffix = chosen?.unit)
                     OutlinedButton(
                         onClick = {
                             if (bom.size == 1) bom[index] = BomDraft() else bom.removeAt(index)
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("삭제") }
+                    ) { Text("이 자재 빼기") }
                 }
             }
             item {
@@ -354,6 +391,19 @@ fun ProductEditScreen(
                         if (d.materialId == 0L || us <= 0.0) null
                         else ProductBomEntity(productId = existing?.id ?: 0, materialId = d.materialId, usQty = us)
                     }
+                    // 반만 채운 줄을 말없이 빼면 투입자재가 빠진 채 저장된다.
+                    val half = bom.indexOfFirst { d ->
+                        val us = parseNumber(d.us) ?: 0.0
+                        (d.materialId != 0L) != (us > 0.0)
+                    }
+                    if (half >= 0) {
+                        vm.show("자재 ${half + 1} 줄에 자재와 US 사용량을 모두 넣거나, 「이 자재 빼기」를 누르세요")
+                        return@PrimaryButton
+                    }
+                    if (lines.distinctBy { it.materialId }.size != lines.size) {
+                        vm.show("같은 자재가 두 줄에 있습니다. 한 줄로 합치세요")
+                        return@PrimaryButton
+                    }
                     if (saving) return@PrimaryButton
                     guard {
                         saving = true
@@ -368,9 +418,9 @@ fun ProductEditScreen(
                                     safetyStock = parseNumber(safety)?.toInt() ?: 0
                                 ),
                                 lines,
-                                parseNumber(plan)?.toInt(),
+                                parseNumber(plan)?.toInt() ?: if (existing != null) 0 else null,
                                 photo = ItemPhotoEdit("product", existing?.codeNo, no, pendingPhoto, photoRemoved),
-                                opening = parseNumber(opening)?.toInt()
+                                opening = parseNumber(opening)?.toInt() ?: if (existing != null) 0 else null
                             ) { ok -> if (ok) onBack() else saving = false }
                         }
                     }

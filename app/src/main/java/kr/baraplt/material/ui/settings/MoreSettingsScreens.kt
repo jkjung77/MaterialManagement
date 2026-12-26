@@ -1,5 +1,8 @@
 package kr.baraplt.material.ui.settings
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import kr.baraplt.material.ui.components.ConfirmDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -78,13 +81,13 @@ fun MoreScreen(
                 MenuRow("단품 기초정보", "단품 등록, BOM(US), 판매단가", onProducts)
             }
             item {
-                MenuRow("완제품 · 월계획", "구성, 단품지원, 월계획, 완성품 일일 실적", onFinished)
+                MenuRow("완제품 · 월계획", "완제품 등록, 구성 단품, 단품지원, 월계획", onFinished)
             }
             item {
                 MenuRow("서열장", "울산, 경주처럼 장소 이름을 추가", onSequencePlaces)
             }
             item {
-                MenuRow("단품출고(서열)", "서열장을 고르고 입고·지원·불량", onSequenceShip)
+                MenuRow("단품출고(서열)", "서열장별 입고·반출·지원·불량", onSequenceShip)
             }
             item {
                 MenuRow("일자별 서열폐기/불량", "서열 단품별 불량 합계, 소손금액", onSequenceScrap)
@@ -129,11 +132,30 @@ fun MonthCloseScreen(
     vm: AppViewModel,
     onBack: () -> Unit
 ) {
+    var confirming by remember { mutableStateOf(false) }
+    if (confirming) {
+        val month = state.month.display()
+        ConfirmDialog(
+            title = if (state.closed) "$month 마감을 해제할까요?" else "${month}을 마감할까요?",
+            text = if (state.closed) {
+                "다시 입력할 수 있게 됩니다. 고친 뒤 다시 마감해야 다음 달 시작재고가 새로 맞춰집니다."
+            } else {
+                "입고·생산·조정이 잠기고, 지금 현재고가 다음 달 시작재고가 됩니다. 다음 달 시작재고를 이미 넣었다면 그 값도 바뀝니다."
+            },
+            confirm = if (state.closed) "마감 해제" else "마감",
+            onDismiss = { confirming = false }
+        ) {
+            if (state.closed) vm.reopenMonth() else {
+                vm.closeMonth()
+                onBack()
+            }
+        }
+    }
     AppScreenScaffold(title = "월 마감", onBack = onBack) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(state.month.display(), style = MaterialTheme.typography.headlineMedium)
             Text(
-                "마감은 월 시작일에 관리책임자가 확정합니다. 마감 후 실적은 수정하지 않아도 됩니다. 현재고가 다음 달 시작재고가 됩니다.",
+                "다음 달 초에 관리책임자가 지난달을 확인하고 마감합니다. 마감하면 그달 입력이 잠기고, 현재고가 다음 달 시작재고가 됩니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -142,9 +164,9 @@ fun MonthCloseScreen(
                 Text("권한: ${if (state.role == UserRole.MANAGER) "관리책임자" else "담당자"}", style = MaterialTheme.typography.bodyMedium)
             }
             if (!state.closed) {
-                PrimaryButton("이 달 마감하기", onClick = { vm.closeMonth(); onBack() }, enabled = state.canClose)
+                PrimaryButton("이 달 마감하기", onClick = { confirming = true }, enabled = state.canClose)
             } else {
-                GhostButton("마감 해제", onClick = { vm.reopenMonth() }, enabled = state.canClose)
+                GhostButton("마감 해제", onClick = { confirming = true }, enabled = state.canClose)
             }
         }
     }
@@ -175,6 +197,8 @@ fun SettingsScreen(
     var currentFactoryPassword by remember { mutableStateOf("") }
     var newFactoryPassword by remember { mutableStateOf("") }
     var newFactoryConfirm by remember { mutableStateOf("") }
+    var joining by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf<String?>(null) }
     var confirmSeed by remember { mutableStateOf(false) }
     var bomPlan by remember { mutableStateOf<BomImport.Plan?>(null) }
     val savedLabels by vm.screenLabels.collectAsStateWithLifecycle()
@@ -218,7 +242,7 @@ fun SettingsScreen(
                 val text = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
                 }
-                vm.importJson(text)
+                importText = text
             }.onFailure { vm.show("복원 실패: ${it.message}") }
         }
     }
@@ -253,24 +277,32 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 PasswordField(workspaceConfirm, { workspaceConfirm = it }, "공장 암호 확인 (새 공장일 때)")
                 Spacer(Modifier.height(8.dp))
-                GhostButton(
-                    if (state.serverLinked) "서버와 지금 맞추기" else "서버 미연결 · 공장 재입장 필요"
-                ) { vm.syncNow() }
-                Spacer(Modifier.height(8.dp))
-                PrimaryButton("공장 전환") {
+                PrimaryButton(if (joining) "입장하는 중…" else "공장 전환", enabled = !joining) {
+                    joining = true
                     vm.joinWorkspace(
                         workspaceDraft,
                         workspacePassword,
                         workspaceConfirm.ifBlank { null },
                         staffName = name
                     ) { err ->
+                        joining = false
                         if (err == null) {
                             workspacePassword = ""
                             workspaceConfirm = ""
+                        } else {
+                            vm.show(err)
                         }
-                        vm.show(err ?: "공장을 전환했습니다")
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                GhostButton(
+                    when {
+                        !state.serverLinked -> "서버 미연결 · 공장 전환으로 다시 입장하세요"
+                        state.syncing -> "서버와 맞추는 중…"
+                        else -> "서버와 지금 맞추기"
+                    },
+                    enabled = state.serverLinked && !state.syncing
+                ) { vm.syncNow() }
             }
             item {
                 TextFieldPlain(name, { name = it }, "사용자 이름")
@@ -302,12 +334,15 @@ fun SettingsScreen(
             item { SectionTitle("자재투입비율 기준") }
             item {
                 Text(
-                    "자재 사용금액 ÷ 판매금액. 좋음 이하이면 좋음, 보통 이하이면 보통, 그 위는 주의입니다.",
+                    "자재 사용금액 ÷ 단품생산금액. 좋음 이하이면 좋음, 보통 이하이면 보통, 그 위는 주의입니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                NumberField(gradeGood, { gradeGood = it }, "좋음 상한", suffix = "%")
-                NumberField(gradeNormal, { gradeNormal = it }, "보통 상한", suffix = "%")
+                Spacer(Modifier.height(8.dp))
+                NumberField(gradeGood, { gradeGood = it }, "좋음 상한", suffix = "%", integer = true)
+                Spacer(Modifier.height(8.dp))
+                NumberField(gradeNormal, { gradeNormal = it }, "보통 상한", suffix = "%", integer = true)
+                Spacer(Modifier.height(8.dp))
                 PrimaryButton("비율 기준 저장", enabled = state.role.name == "MANAGER") {
                     val good = gradeGood.toIntOrNull()
                     val normal = gradeNormal.toIntOrNull()
@@ -339,8 +374,10 @@ fun SettingsScreen(
                 if (!state.serverLinked && state.role == UserRole.MANAGER) {
                     GhostButton("담당자로 전환") { vm.switchToStaff() }
                     Spacer(Modifier.height(8.dp))
-                    NumberField(oldPin, { oldPin = it }, "현재 PIN")
-                    NumberField(newPin, { newPin = it }, "새 PIN (4~8자리)")
+                    PasswordField(oldPin, { oldPin = it }, "현재 PIN")
+                    Spacer(Modifier.height(8.dp))
+                    PasswordField(newPin, { newPin = it }, "새 PIN (4~8자리)")
+                    Spacer(Modifier.height(8.dp))
                     GhostButton("PIN 변경") {
                         vm.changePin(oldPin, newPin) { ok ->
                             vm.show(if (ok) "PIN을 변경했습니다" else "PIN을 확인하세요")
@@ -492,7 +529,8 @@ fun SettingsScreen(
                         }
                     }
                 } else if (!state.serverLinked) {
-                    NumberField(pin, { pin = it }, "관리책임자 PIN")
+                    PasswordField(pin, { pin = it }, "관리책임자 PIN")
+                    Spacer(Modifier.height(8.dp))
                     PrimaryButton("관리책임자로 전환") {
                         vm.switchToManager(pin) { ok ->
                             vm.show(if (ok) "관리책임자로 전환했습니다" else "PIN이 올바르지 않습니다")
@@ -545,9 +583,19 @@ fun SettingsScreen(
                 }
             }
             item {
-                Text("버전 1.1.51 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("버전 1.1.52 · 서버 동기화 · Material 3", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+
+    importText?.let { text ->
+        ConfirmDialog(
+            title = "이 폰의 자료를 백업으로 바꿀까요?",
+            text = "지금 이 폰에 있는 자료가 모두 백업 파일의 내용으로 바뀝니다. 서버에 이미 자료가 있는 공장이면, " +
+                "서버와 맞출 때 기초정보만 올라가고 입출고와 실적은 서버 값으로 돌아갑니다.",
+            confirm = "복원",
+            onDismiss = { importText = null }
+        ) { vm.importJson(text) }
     }
 
     if (confirmSeed) {

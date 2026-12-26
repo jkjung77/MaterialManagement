@@ -1,6 +1,8 @@
 package kr.baraplt.material.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -15,6 +17,7 @@ import kr.baraplt.material.domain.UserRole
 import kr.baraplt.material.domain.WorkspaceId
 import kr.baraplt.material.domain.WorkspaceSecret
 import kr.baraplt.material.domain.YearMonthKey
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.dataStore by preferencesDataStore("settings")
@@ -29,9 +32,10 @@ class SettingsStore(private val context: Context) {
     private val workspaceSecretsKey = stringPreferencesKey("workspace_secrets")
     private val accessTokenKey = stringPreferencesKey("access_token")
     private val refreshTokenKey = stringPreferencesKey("refresh_token")
-    private val pendingQueueKey = stringPreferencesKey("sync_queue")
+    /** 공장 구분이 없던 때의 대기열·변경 표시. 지금 공장 것으로 읽고, 다음에 쓸 때 공장별 칸으로 옮긴다. */
+    private val legacyQueueKey = stringPreferencesKey("sync_queue")
     private val lastSyncKey = longPreferencesKey("last_sync_at")
-    private val mastersDirtyKey = longPreferencesKey("masters_dirty_at")
+    private val legacyDirtyKey = longPreferencesKey("masters_dirty_at")
     private val serverLinkedKey = booleanPreferencesKey("server_linked")
     private val gradeGoodKey = intPreferencesKey("grade_good_percent")
     private val gradeNormalKey = intPreferencesKey("grade_normal_percent")
@@ -110,7 +114,7 @@ class SettingsStore(private val context: Context) {
 
     val accessToken: Flow<String> = context.dataStore.data.map { it[accessTokenKey].orEmpty() }
     val refreshToken: Flow<String> = context.dataStore.data.map { it[refreshTokenKey].orEmpty() }
-    val pendingQueue: Flow<String> = context.dataStore.data.map { it[pendingQueueKey] ?: "[]" }
+    val pendingQueue: Flow<String> = context.dataStore.data.map { queueOf(it) }
     val lastSyncAt: Flow<Long> = context.dataStore.data.map { it[lastSyncKey] ?: 0L }
     val serverLinked: Flow<Boolean> = context.dataStore.data.map { it[serverLinkedKey] ?: false }
 
@@ -150,7 +154,14 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setWorkspaceId(id: String) {
-        context.dataStore.edit { it[workspaceIdKey] = id }
+        context.dataStore.edit {
+            // 다른 공장으로 옮기기 전에, 구분 없이 쌓여 있던 대기열을 원래 공장 칸에 넣어 둔다.
+            if (!it[workspaceIdKey].isNullOrBlank()) {
+                writeQueue(it, queueOf(it))
+                writeDirty(it, dirtyOf(it))
+            }
+            it[workspaceIdKey] = id
+        }
     }
 
     suspend fun setWorkspaceSecret(id: String, password: String) {
@@ -185,31 +196,49 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[lastSyncKey] = at }
     }
 
-    suspend fun mastersDirtyAt(): Long =
-        context.dataStore.data.map { it[mastersDirtyKey] ?: 0L }.first()
+    suspend fun mastersDirtyAt(): Long = dirtyOf(context.dataStore.data.first())
 
     suspend fun markMastersDirty() {
-        context.dataStore.edit { it[mastersDirtyKey] = System.currentTimeMillis() }
+        context.dataStore.edit { writeDirty(it, maxOf(System.currentTimeMillis(), dirtyOf(it) + 1)) }
     }
 
     suspend fun clearMastersDirty(stamp: Long) {
-        context.dataStore.edit { if ((it[mastersDirtyKey] ?: 0L) == stamp) it.remove(mastersDirtyKey) }
+        context.dataStore.edit { if (dirtyOf(it) == stamp) writeDirty(it, 0L) }
     }
 
-    suspend fun pendingItems(): org.json.JSONArray {
-        val raw = context.dataStore.data.map { it[pendingQueueKey] ?: "[]" }.first()
-        return runCatching { org.json.JSONArray(raw) }.getOrElse { org.json.JSONArray() }
-    }
+    suspend fun pendingItems(): JSONArray = parseQueue(queueOf(context.dataStore.data.first()))
 
-    suspend fun setPendingItems(arr: org.json.JSONArray) {
-        context.dataStore.edit { it[pendingQueueKey] = arr.toString() }
+    /** 읽고 고쳐 쓰기를 한 번에 한다. 저장과 전송이 동시에 대기열을 건드려도 서로 덮지 않는다. */
+    suspend fun editPending(change: (JSONArray) -> JSONArray): JSONArray {
+        var result = JSONArray()
+        context.dataStore.edit {
+            result = change(parseQueue(queueOf(it)))
+            writeQueue(it, result.toString())
+        }
+        return result
     }
 
     suspend fun enqueue(item: JSONObject) {
-        val arr = pendingItems()
-        arr.put(item)
-        setPendingItems(arr)
+        editPending { it.put(item) }
     }
+
+    private fun workspaceSuffix(prefs: Preferences) = WorkspaceId.normalize(prefs[workspaceIdKey].orEmpty())
+    private fun queueKey(prefs: Preferences) = stringPreferencesKey("sync_queue/" + workspaceSuffix(prefs))
+    private fun dirtyKey(prefs: Preferences) = longPreferencesKey("masters_dirty_at/" + workspaceSuffix(prefs))
+    private fun queueOf(prefs: Preferences) = prefs[queueKey(prefs)] ?: prefs[legacyQueueKey] ?: "[]"
+    private fun dirtyOf(prefs: Preferences) = prefs[dirtyKey(prefs)] ?: prefs[legacyDirtyKey] ?: 0L
+
+    private fun writeQueue(prefs: MutablePreferences, raw: String) {
+        prefs[queueKey(prefs)] = raw
+        prefs.remove(legacyQueueKey)
+    }
+
+    private fun writeDirty(prefs: MutablePreferences, at: Long) {
+        prefs[dirtyKey(prefs)] = at
+        prefs.remove(legacyDirtyKey)
+    }
+
+    private fun parseQueue(raw: String): JSONArray = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
 
     suspend fun verifyWorkspaceSecret(id: String, password: String): Boolean {
         val key = WorkspaceId.normalize(id)

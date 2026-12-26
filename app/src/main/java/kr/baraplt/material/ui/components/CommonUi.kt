@@ -1,5 +1,13 @@
 package kr.baraplt.material.ui.components
 
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.runtime.remember
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +24,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,8 +34,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -44,8 +49,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -146,21 +149,33 @@ fun KpiTile(
     value: String,
     caption: String? = null,
     modifier: Modifier = Modifier,
+    unit: String = "",
     onClick: (() -> Unit)? = null
 ) {
-    ElevatedCard(
-        modifier = modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        colors = CardDefaults.elevatedCardColors()
-    ) {
-        Column(Modifier.padding(16.dp)) {
+    val body: @Composable ColumnScope.() -> Unit = {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Text(value, style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                buildAnnotatedString {
+                    append(value)
+                    if (unit.isNotEmpty()) {
+                        withStyle(MaterialTheme.typography.bodyMedium.toSpanStyle()) { append(unit) }
+                    }
+                },
+                // 억 단위 금액이 좁은 칸에서 숫자 중간에 줄이 바뀌지 않게 한다.
+                style = if (value.length > 11) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
+            )
             if (caption != null) {
                 Spacer(Modifier.height(4.dp))
-                Text(caption, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+    if (onClick != null) {
+        ElevatedCard(onClick = onClick, modifier = modifier.fillMaxHeight(), content = body)
+    } else {
+        ElevatedCard(modifier = modifier.fillMaxHeight(), content = body)
     }
 }
 
@@ -172,15 +187,14 @@ fun StatusChip(status: StockStatus, modifier: Modifier = Modifier) {
         StockStatus.LOW -> Triple("안전재고", scheme.tertiaryContainer, scheme.onTertiaryContainer)
         StockStatus.CRITICAL -> Triple("재고없음", scheme.errorContainer, scheme.onErrorContainer)
     }
-    AssistChip(
-        onClick = {},
-        label = { Text(label) },
-        modifier = modifier,
-        colors = AssistChipDefaults.assistChipColors(
-            containerColor = container,
-            labelColor = labelColor
+    // 누르는 칩이 아니라 표시다. 칩으로 두면 이 자리를 누를 때 목록 줄이 눌리지 않는다.
+    Surface(modifier = modifier, shape = RoundedCornerShape(8.dp), color = container, contentColor = labelColor) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
-    )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -202,8 +216,15 @@ fun AppSearchField(
         placeholder = { Text(placeholder) },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = {
-            IconButton(onClick = scan) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = "바코드 스캔")
+            Row {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "검색어 지우기")
+                    }
+                }
+                IconButton(onClick = scan) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = "바코드 스캔")
+                }
             }
         }
     )
@@ -216,18 +237,26 @@ fun NumberField(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    suffix: String? = null
+    suffix: String? = null,
+    integer: Boolean = false,
+    allowNegative: Boolean = false
 ) {
+    val pattern = remember(integer, allowNegative) {
+        Regex((if (allowNegative) "-?" else "") + if (integer) "\\d*" else "\\d*[.,]?\\d*")
+    }
     OutlinedTextField(
         value = value,
         onValueChange = { raw ->
-            if (raw.isEmpty() || raw.matches(Regex("-?\\d*[.,]?\\d*"))) onValueChange(raw.replace(',', '.'))
+            if (raw.matches(pattern)) onValueChange(raw.replace(',', '.'))
         },
         label = { Text(label) },
         modifier = modifier.fillMaxWidth(),
         enabled = enabled,
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        keyboardOptions = KeyboardOptions(
+            // 정수 자판에는 음수 부호가 없는 폰이 있다.
+            keyboardType = if (integer && !allowNegative) KeyboardType.Number else KeyboardType.Decimal
+        ),
         trailingIcon = if (suffix != null) {
             { Text(suffix, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 8.dp)) }
         } else {
@@ -280,9 +309,9 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
     ) {
-        Text(text, style = MaterialTheme.typography.titleSmall)
+        Text(text, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
     }
 }
 
@@ -293,9 +322,9 @@ fun GhostButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = 
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
     ) {
-        Text(text, style = MaterialTheme.typography.titleSmall)
+        Text(text, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
     }
 }
 
@@ -329,13 +358,13 @@ fun MonthSwitcher(
 
 @Composable
 fun TwoCol(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
-    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    Row(modifier = modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
 }
 
 @Composable
 fun KeyValue(key: String, value: String, modifier: Modifier = Modifier) {
     Row(
-        modifier.fillMaxWidth(),
+        modifier.fillMaxWidth().padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top
     ) {
@@ -355,10 +384,10 @@ fun KeyValue(key: String, value: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun LockedBanner(visible: Boolean) {
+fun LockedBanner(visible: Boolean, modifier: Modifier = Modifier) {
     if (!visible) return
     ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -371,7 +400,7 @@ fun LockedBanner(visible: Boolean) {
         ) {
             Icon(Icons.Default.Lock, contentDescription = null)
             Text(
-                "이 달은 마감되어 실적을 수정하지 않습니다. 관리책임자만 마감을 해제할 수 있습니다.",
+                "마감된 달이라 볼 수만 있습니다. 고치려면 관리책임자가 마감을 해제해야 합니다.",
                 style = MaterialTheme.typography.bodyMedium
             )
         }
@@ -396,6 +425,8 @@ fun DayGrid(
     }
     Spacer(Modifier.height(6.dp))
     val offset = java.time.LocalDate.of(year, month, 1).dayOfWeek.value % 7
+    val now = java.time.LocalDate.now()
+    val today = if (now.year == year && now.monthValue == month) now.dayOfMonth else 0
     val cells = List(offset) { 0 } + (1..days).toList()
     cells.chunked(7).forEach { week ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -421,13 +452,25 @@ fun DayGrid(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(bg)
-                            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(10.dp))
+                            .border(
+                                if (day == today) 2.dp else 1.dp,
+                                if (day == today) scheme.primary else scheme.outlineVariant,
+                                RoundedCornerShape(10.dp)
+                            )
                             .clickable { onSelect(day) },
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("$day", color = fg, style = MaterialTheme.typography.labelMedium)
-                            if (showQty && qty > 0) Text("$qty", color = fg, style = MaterialTheme.typography.labelLarge)
+                            if (showQty && qty > 0) {
+                                Text(
+                                    "$qty",
+                                    color = fg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = if (qty > 9999) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
                 }

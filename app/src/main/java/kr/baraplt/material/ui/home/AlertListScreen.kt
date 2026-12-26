@@ -1,5 +1,6 @@
 package kr.baraplt.material.ui.home
 
+import kr.baraplt.material.domain.formatInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,7 +50,7 @@ fun AlertListScreen(
                     items(rows, key = { it.id }) { p ->
                         AppListCard(
                             title = "NO.${p.codeNo}  ${p.name}",
-                            subtitle = "사내 ${p.inhouse} · 안전 ${p.safetyStock} · 생산 ${p.produced}",
+                            subtitle = "사내 ${formatInt(p.inhouse)} · 안전 ${formatInt(p.safetyStock)} · 이달 생산 ${formatInt(p.produced)}",
                             onClick = { onProduct(p.id) }
                         )
                     }
@@ -63,8 +64,8 @@ fun AlertListScreen(
                         AppListCard(
                             title = "NO.${p.codeNo}  ${p.name}",
                             subtitle = p.places.filter { it.current <= p.safetyStock && (it.opening > 0 || it.inbound > 0) }
-                                .joinToString(" · ") { "${it.name} ${it.current}" }
-                                .ifBlank { "서열 ${p.sequence} · 안전 ${p.safetyStock}" },
+                                .joinToString(" · ") { "${it.name} ${formatInt(it.current)}" }
+                                .ifBlank { "서열 ${formatInt(p.sequence)} · 안전 ${formatInt(p.safetyStock)}" },
                             onClick = { onProduct(p.id) }
                         )
                     }

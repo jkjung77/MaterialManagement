@@ -1,5 +1,6 @@
 package kr.baraplt.material.ui.report
 
+import kr.baraplt.material.domain.formatInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,10 +33,8 @@ import kr.baraplt.material.ui.components.AppScreenScaffold
 import kr.baraplt.material.ui.components.AppSearchField
 import kr.baraplt.material.ui.components.DayGrid
 import kr.baraplt.material.ui.components.KeyValue
-import kr.baraplt.material.ui.components.KpiTile
 import kr.baraplt.material.ui.components.MonthSwitcher
 import kr.baraplt.material.ui.components.SectionTitle
-import kr.baraplt.material.ui.components.TwoCol
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,8 +66,8 @@ fun ReportScreen(
                 item {
                     AppCard {
                         Text("종합", style = MaterialTheme.typography.titleLarge)
-                        KeyValue("단품생산금액", "${formatMoney(report.salesAmount)}원 · ${report.producedQty}")
-                        KeyValue("판매금액", "${formatMoney(report.finishedSalesAmount)}원 · ${report.finishedProducedQty}")
+                        KeyValue("단품생산금액", "${formatMoney(report.salesAmount)}원 · ${formatInt(report.producedQty)}개")
+                        KeyValue("판매금액", "${formatMoney(report.finishedSalesAmount)}원 · ${formatInt(report.finishedProducedQty)}개")
                         KeyValue("현자재 총금액", "${formatMoney(report.stockAmount)}원")
                         KeyValue("현단품 총금액", "${formatMoney(report.productStockAmount)}원")
                         KeyValue("자재 사용금액", "${formatMoney(report.usageAmount)}원")
@@ -77,8 +76,7 @@ fun ReportScreen(
                         KeyValue("서열 소손금액", "${formatMoney(report.sequenceScrapCost)}원")
                         KeyValue("자재 투입비율", formatPct(report.materialRatio))
                         KeyValue("판정", ratioGrade(report.salesAmount, report.materialRatio, state.gradeGood, state.gradeNormal))
-                        KeyValue("단품 생산합계", report.producedQty.toString())
-                    }
+                                            }
                 }
                 item { SectionTitle("일자별 실적") }
                 item {
@@ -147,12 +145,20 @@ fun ReportScreen(
                 items(products, key = { "prod-${it.id}" }) { p ->
                     AppCard {
                         Text("NO.${p.codeNo}  ${p.name}", style = MaterialTheme.typography.titleMedium)
-                        KeyValue("실적 / 계획", "${p.produced} / ${p.monthPlan}")
-                        KeyValue("사내 / 서열", "${p.inhouse} / ${p.sequence}")
-                        KeyValue("시작(사내·서열)", "${p.opening} · ${p.sequenceOpening}")
-                        KeyValue("출고 / 반출 / 완성품 / 지원 / 불량", "${p.shipped} / ${p.released} / ${p.compositionUse} / ${p.warehouseSupport} / ${p.sequenceScrap}")
-                        if (p.finishedRefLabel.isNotBlank()) KeyValue("완제품 참고", "${p.finishedRefQty} (${p.finishedRefNote})")
-                        KeyValue("판매금액", "${formatMoney(p.salesAmount)}원")
+                        KeyValue("실적 / 계획", "${formatInt(p.produced)} / ${formatInt(p.monthPlan)}")
+                        KeyValue("현재고 사내 / 서열", "${formatInt(p.inhouse)} / ${formatInt(p.sequence)}")
+                        KeyValue("시작재고 사내 / 서열", "${formatInt(p.opening)} / ${formatInt(p.sequenceOpening)}")
+                        KeyValue("서열 출고 / 반출", "${formatInt(p.shipped)} / ${formatInt(p.released)}")
+                        KeyValue("완성품 / 지원 / 불량", "${formatInt(p.compositionUse)} / ${formatInt(p.warehouseSupport)} / ${formatInt(p.sequenceScrap)}")
+                        if (p.finishedRefLabel.isNotBlank()) {
+                            KeyValue("완제품 참고", formatInt(p.finishedRefQty))
+                            Text(
+                                p.finishedRefNote.replace("+", " + "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        KeyValue("생산금액", "${formatMoney(p.salesAmount)}원")
                         KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
                         KeyValue("자재비율", formatPct(p.materialRatio))
                     }
@@ -175,12 +181,6 @@ fun ReportScreen(
                         KeyValue("입고금액", "${formatMoney(m.purchaseAmount)}원")
                     }
                 }
-                item {
-                    TwoCol {
-                        KpiTile("투입비율", formatPct(report.materialRatio), ratioGrade(report.salesAmount, report.materialRatio, state.gradeGood, state.gradeNormal), Modifier.weight(1f))
-                        KpiTile("폐기비용", formatMoney(report.scrapCost), "원", Modifier.weight(1f))
-                    }
-                }
             }
         }
     }
@@ -198,7 +198,7 @@ private fun LazyListScope.dayLines(title: String, keyPrefix: String, lines: List
     items(lines, key = { "$keyPrefix-${it.codeNo}" }) { line ->
         AppCard {
             Text("NO.${line.codeNo}  ${line.name}", style = MaterialTheme.typography.titleMedium)
-            KeyValue("수량", line.qty.toString())
+            KeyValue("수량", formatInt(line.qty))
             if (showBarcode && line.barcode.isNotBlank()) KeyValue("바코드", line.barcode)
         }
     }

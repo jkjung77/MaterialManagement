@@ -1,5 +1,9 @@
 package kr.baraplt.material
 
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -123,11 +127,12 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect
-        snackbar.showSnackbar(msg)
+        snackbar.showSnackbar(msg, duration = if (msg.length > 40) SnackbarDuration.Long else SnackbarDuration.Short)
         vm.consumeMessage()
     }
 
     val loaded = state.workspace != null
+    // 자료를 처음 읽은 뒤 한 번. 다시 돌아올 때는 아래 ON_RESUME에서 받는다.
     LaunchedEffect(state.workspaceId, state.serverLinked, loaded) {
         if (loaded && state.serverLinked) vm.refreshFromServer()
     }
@@ -147,7 +152,6 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column(Modifier.navigationBarsPadding()) {
             if (showBottom) {
@@ -204,15 +208,17 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
         }
     ) { padding ->
         if (!state.ready) {
-            Box(Modifier.padding(padding), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
             return@Scaffold
         }
+        // 자판은 아래 탭과 광고 위로 겹쳐 올라온다. 가려진 만큼만 화면을 줄여 입력칸과 저장 버튼이 보이게 한다.
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
         NavHost(
             navController = nav,
             startDestination = Dest.Home.route,
-            modifier = Modifier.padding(padding)
+            modifier = Modifier.fillMaxSize()
         ) {
             composable(Dest.Home.route) {
                 HomeScreen(
@@ -413,6 +419,8 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
             composable(Routes.SETTINGS) { SettingsScreen(state, vm) { nav.popBackStack() } }
             composable(Routes.USER_GUIDE) { UserGuideScreen { nav.popBackStack() } }
             composable("month_close") { MonthCloseScreen(state, vm) { nav.popBackStack() } }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
 }

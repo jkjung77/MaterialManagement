@@ -260,6 +260,17 @@ def valid_password(pw: str) -> bool:
     return 4 <= len(pw) <= 32
 
 
+def valid_date(value: str) -> bool:
+    """형식만 맞고 달력에 없는 날짜(2026-13-45)가 들어오면 묶음 전체가 실패하므로 여기서 거른다."""
+    if not DATE_RE.match(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def valid_ym(value: str) -> bool:
     return bool(YM_RE.match(value or ""))
 
@@ -1413,7 +1424,7 @@ async def push(request: Request):
                     remapped["productId"] = maps["products"][old]
                 result = await _accept_sequence_day(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
-    return ok({"accepted": accepted, "rejected": rejected})
+    return ok({"accepted": accepted, "rejected": rejected, "mastersApplied": can_edit_masters(user)})
 
 
 @app.post("/api/v1/sync/import")
@@ -1432,6 +1443,10 @@ async def import_backup(request: Request):
     pool: asyncpg.Pool = request.app.state.pool
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # 폰에는 한 달 입출고만 있다. 자료가 있는 공장을 통째로 바꾸면 다른 달과 다른 폰 입력이 사라진다.
+            await conn.execute("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", wid)
+            if await conn.fetchval("SELECT 1 FROM materials WHERE workspace_id = $1 LIMIT 1", wid):
+                return fail("NOT_EMPTY", "서버에 이미 자료가 있어 통째로 바꾸지 않았습니다. 「서버와 맞추기」를 다시 누르세요", 409)
             await conn.execute("DELETE FROM month_closes WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM finished_production WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM sequence_days WHERE workspace_id = $1", wid)
@@ -1494,7 +1509,7 @@ async def stocktake(request: Request):
         return jerr
     year_month = str(body.get("yearMonth") or "")
     occurred_on = str(body.get("occurredOn") or "")
-    if not valid_ym(year_month) or not DATE_RE.match(occurred_on):
+    if not valid_ym(year_month) or not valid_date(occurred_on):
         return fail("VALIDATION", "날짜를 확인하세요", 400)
     if occurred_on[:7] != year_month:
         return fail("VALIDATION", "실사일은 해당 달이어야 합니다", 400)
@@ -2059,7 +2074,7 @@ async def _delete_movement(conn, user, item) -> dict[str, Any]:
                 code_no,
             )
             material_id = mat["id"] if mat else 0
-        if material_id > 0 and typ and DATE_RE.match(occurred):
+        if material_id > 0 and typ and valid_date(occurred):
             row = await conn.fetchrow(
                 "SELECT * FROM stock_movements "
                 "WHERE workspace_id = $1 AND material_id = $2 AND type = $3 "
@@ -2106,7 +2121,7 @@ async def _accept_movement(conn, user, item) -> dict[str, Any]:
     if typ == "ADJUST" and user["role"] != "MANAGER":
         return {"clientUid": uid, "code": "FORBIDDEN", "message": "조정은 관리책임자만 할 수 있습니다"}
     occurred = str(item.get("occurredOn") or "")
-    if not DATE_RE.match(occurred):
+    if not valid_date(occurred):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], occurred[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
@@ -2181,7 +2196,7 @@ async def _accept_production(conn, user, item) -> dict[str, Any]:
     if existing:
         return {"clientUid": uid, "serverId": existing["id"]}
     work_date = str(item.get("workDate") or "")
-    if not DATE_RE.match(work_date):
+    if not valid_date(work_date):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
@@ -2258,7 +2273,7 @@ async def _accept_finished_production(conn, user, item) -> dict[str, Any]:
     if existing:
         return {"clientUid": uid, "serverId": existing["id"]}
     work_date = str(item.get("workDate") or "")
-    if not DATE_RE.match(work_date):
+    if not valid_date(work_date):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, wid, work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
@@ -2343,7 +2358,7 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
     if existing:
         return {"clientUid": uid, "serverId": existing["id"]}
     work_date = str(item.get("workDate") or "")
-    if not DATE_RE.match(work_date):
+    if not valid_date(work_date):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if not record_flags(user)["canRecordSequence"]:
         return reject_record(uid, "출고 서열 권한이 없습니다")
@@ -2505,20 +2520,46 @@ async def _replace_sequence_places(conn, wid, items, *, delete_missing: bool = T
     if not delete_missing:
         return
     if not names:
-        await conn.execute(
-            "DELETE FROM sequence_places p WHERE p.workspace_id = $1 "
-            "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
-            "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id)",
-            wid,
-        )
         return
-    await conn.execute(
-        "DELETE FROM sequence_places p WHERE p.workspace_id = $1 AND NOT (p.name = ANY($2::text[])) "
-        "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
-        "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id)",
-        wid,
-        names,
+    missing = await conn.fetch(
+        "SELECT name FROM sequence_places WHERE workspace_id = $1 AND NOT (name = ANY($2::text[]))", wid, names
     )
+    for row in missing:
+        await _delete_unused_place(conn, wid, row["name"])
+
+
+async def _delete_unused_place(conn, wid, name: str):
+    """마감하면 안 쓰는 서열장에도 수량 0인 시작재고가 생긴다. 0은 쓰는 것으로 보지 않는다."""
+    place_id = await conn.fetchval(
+        "SELECT p.id FROM sequence_places p WHERE p.workspace_id = $1 AND p.name = $2 "
+        "AND NOT EXISTS (SELECT 1 FROM sequence_days d WHERE d.place_id = p.id) "
+        "AND NOT EXISTS (SELECT 1 FROM sequence_place_openings o WHERE o.place_id = p.id AND o.qty <> 0)",
+        wid,
+        name,
+    )
+    if place_id is None:
+        return
+    await conn.execute("DELETE FROM sequence_place_openings WHERE place_id = $1", place_id)
+    await conn.execute("DELETE FROM sequence_places WHERE id = $1", place_id)
+
+
+async def _apply_place_edits(conn, wid, edits):
+    """이름 변경·삭제를 폰에서 한 순서대로 반영한다. 이름만 새로 올리면 실적이 옛 이름에 남는다."""
+    for edit in edits:
+        old = str(edit.get("from") or "").strip()
+        new = str(edit.get("to") or "").strip()
+        if not old or old == new:
+            continue
+        if not new:
+            await _delete_unused_place(conn, wid, old)
+            continue
+        taken = await conn.fetchval(
+            "SELECT 1 FROM sequence_places WHERE workspace_id = $1 AND name = $2", wid, new
+        )
+        if not taken:
+            await conn.execute(
+                "UPDATE sequence_places SET name = $3 WHERE workspace_id = $1 AND name = $2", wid, old, new
+            )
 
 
 async def _replace_sequence_place_openings(conn, wid, items, prod_codes):
@@ -2591,7 +2632,7 @@ async def _insert_sequence_days(conn, wid, user, items, prod_map, place_map):
         support = int(item.get("support") or 0)
         defect = int(item.get("defect") or 0)
         release = int(item.get("release") or 0)
-        if not pid or not place_id or not DATE_RE.match(work_date):
+        if not pid or not place_id or not valid_date(work_date):
             continue
         if inbound <= 0 and support <= 0 and defect <= 0 and release <= 0:
             continue
@@ -2635,7 +2676,7 @@ async def _accept_product_day_qty(conn, user, item, table: str, note=None) -> di
     if existing:
         return {"clientUid": uid, "serverId": existing["id"]}
     work_date = str(item.get("workDate") or "")
-    if not DATE_RE.match(work_date):
+    if not valid_date(work_date):
         return {"clientUid": uid, "code": "VALIDATION", "message": "날짜를 확인하세요"}
     if await is_closed(conn, user["workspace_id"], work_date[:7]):
         return {"clientUid": uid, "code": "MONTH_CLOSED", "message": "마감된 달입니다"}
@@ -2817,11 +2858,13 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
             fin_map[old] = row["id"]
     if body.get("bom") is not None:
         await _insert_bom(conn, wid, body.get("bom") or [], prod_map, mat_map)
+    await _apply_place_edits(conn, wid, body.get("sequencePlaceEdits") or [])
     if "sequencePlaces" in body:
         place_items = body.get("sequencePlaces") or []
-        # 빈 목록은 이름만 있는 서열장을 지운다. 맞추기의 추가 전송은 없는 이름만 넣는다.
-        merge = bool(body.get("sequencePlacesMerge")) or not place_items
-        await _replace_sequence_places(conn, wid, place_items, delete_missing=not merge)
+        # 맞추기의 추가 전송(sequencePlacesMerge)은 없는 이름만 넣고 지우지 않는다.
+        await _replace_sequence_places(
+            conn, wid, place_items, delete_missing=not body.get("sequencePlacesMerge")
+        )
     if body.get("composition") is not None:
         await _insert_composition(conn, wid, body.get("composition") or [], fin_map, prod_map)
     if body.get("finishedSupport") is not None:
@@ -2934,7 +2977,7 @@ async def _insert_movements(conn, wid, user, items, mat_map):
     for item in items:
         mid = mat_map.get(_id(item, "materialId"))
         occurred = str(item.get("occurredOn") or "")
-        if not mid or not DATE_RE.match(occurred):
+        if not mid or not valid_date(occurred):
             continue
         typ = str(item.get("type") or "INBOUND")
         qty = float(item.get("qty") or 0)
@@ -2984,7 +3027,7 @@ async def _insert_production(conn, wid, user, items, prod_map):
     for item in items:
         pid = prod_map.get(_id(item, "productId"))
         work_date = str(item.get("workDate") or "")
-        if not pid or not DATE_RE.match(work_date):
+        if not pid or not valid_date(work_date):
             continue
         qty = int(item.get("qty") or 0)
         if qty <= 0:
@@ -3098,7 +3141,7 @@ async def _insert_finished_production(conn, wid, user, items, fin_map):
         fid = fin_map.get(_id(item, "finishedGoodId"))
         work_date = str(item.get("workDate") or "")
         qty = int(item.get("qty") or 0)
-        if not fid or not DATE_RE.match(work_date) or qty <= 0:
+        if not fid or not valid_date(work_date) or qty <= 0:
             continue
         await conn.execute(
             "INSERT INTO finished_production (workspace_id, client_uid, finished_good_id, work_date, qty, updated_at, updated_by) "
@@ -3155,7 +3198,7 @@ async def _insert_sequence_shipments(conn, wid, user, items, prod_map):
         pid = prod_map.get(_id(item, "productId"))
         work_date = str(item.get("workDate") or "")
         qty = int(item.get("qty") or 0)
-        if not pid or not DATE_RE.match(work_date) or qty <= 0:
+        if not pid or not valid_date(work_date) or qty <= 0:
             continue
         await conn.execute(
             "INSERT INTO sequence_shipments (workspace_id, client_uid, product_id, work_date, qty, updated_at, updated_by) "
@@ -3176,7 +3219,7 @@ async def _insert_sequence_scraps(conn, wid, user, items, prod_map):
         pid = prod_map.get(_id(item, "productId"))
         work_date = str(item.get("workDate") or "")
         qty = int(item.get("qty") or 0)
-        if not pid or not DATE_RE.match(work_date) or qty <= 0:
+        if not pid or not valid_date(work_date) or qty <= 0:
             continue
         await conn.execute(
             "INSERT INTO sequence_scraps (workspace_id, client_uid, product_id, work_date, qty, note, updated_at, updated_by) "

@@ -24,11 +24,14 @@ import kr.baraplt.material.domain.WorkspaceId
 import kr.baraplt.material.domain.WorkspaceSecret
 import kr.baraplt.material.MaterialApp
 import kr.baraplt.material.data.BackupIo
+import kr.baraplt.material.data.LocalWrites
 import kr.baraplt.material.data.XlsxExport
 import kr.baraplt.material.data.XlsxReader
 import kr.baraplt.material.domain.BomImport
 import kr.baraplt.material.data.sync.PendingAfterImport
+import kr.baraplt.material.data.sync.PendingQueue
 import kr.baraplt.material.data.sync.SyncCoordinator
+import kr.baraplt.material.data.sync.SyncOutcome
 import kr.baraplt.material.data.sync.WorkspaceUser
 import kr.baraplt.material.data.entity.MaterialEntity
 import kr.baraplt.material.data.entity.ProductBomEntity
@@ -60,6 +63,7 @@ data class AppUiState(
     val staffName: String = "담당자",
     val serverLinked: Boolean = false,
     val pendingCount: Int = 0,
+    val syncing: Boolean = false,
     val message: String? = null,
     val photoEpoch: Int = 0,
     val gradeGood: Int = 55,
@@ -69,7 +73,6 @@ data class AppUiState(
     val closed: Boolean get() = workspace?.closed == true
     val canEditMasters: Boolean
         get() = role == UserRole.MANAGER || mastersGrant || mastersUntil > System.currentTimeMillis()
-    val canEditMaster: Boolean get() = canEditMasters && !closed
 
     /** 지금 권한이 없어도 관리자 암호로 열 수 있으면 추가·수정 버튼을 보여 준다. */
     val mastersReachable: Boolean get() = canEditMasters || serverLinked
@@ -94,6 +97,7 @@ data class AppUiState(
 }
 
 private const val NO_MASTERS = "기초정보 수정은 관리자 암호를 넣은 뒤 할 수 있습니다"
+private const val GONE = "목록이 바뀌어 저장하지 않았습니다. 다시 고른 뒤 저장하세요"
 private const val RESUME_SYNC_GAP_MS = 2 * 60 * 1000L
 private fun noSave(label: String) = "$label 저장 권한이 없습니다. 관리책임자가 권한에서 켭니다."
 
@@ -105,6 +109,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val message = MutableStateFlow<String?>(null)
     private val photoEpoch = MutableStateFlow(0)
+    private val syncing = MutableStateFlow(false)
 
     val uiState: StateFlow<AppUiState> = settings.workspaceId
         .flatMapLatest { rawId ->
@@ -137,11 +142,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                         settings.pendingQueue,
                                         message
                                     ) { name, linked, queue, msg -> arrayOf(name, linked, queue, msg) },
-                                    combine(photoEpoch, settings.gradeBounds) { epoch, bounds ->
-                                        arrayOf(epoch, bounds)
+                                    combine(photoEpoch, settings.gradeBounds, syncing) { epoch, bounds, busy ->
+                                        arrayOf(epoch, bounds, busy)
                                     }
                                 ) { left, right ->
-                                    arrayOf(left[0], left[1], left[2], left[3], right[0], right[1])
+                                    arrayOf(left[0], left[1], left[2], left[3], right[0], right[1], right[2])
                                 }
                             ) { ws, access, extra ->
                                 val name = extra[0] as String
@@ -165,6 +170,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                     pendingCount = runCatching { JSONArray(queue).length() }.getOrDefault(0),
                                     message = msg,
                                     photoEpoch = epoch,
+                                    syncing = extra[6] as Boolean,
                                     gradeGood = bounds.first as Int,
                                     gradeNormal = bounds.second as Int
                                 )
@@ -242,19 +248,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 next = if (delta > 0) next.next() else next.previous()
             }
             settings.setWorkingMonth(next)
-            val state = uiState.value
-            if (!state.serverLinked) return@launch
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    delay(400)
-                    if (settings.workingMonth.first() != next) null
-                    else app.container.sync().syncNow(next, state.role)
-                }
-            }.onSuccess { text ->
-                if (text == null) return@onSuccess
-                photoEpoch.value = photoEpoch.value + 1
-                if (text.contains("로그인") || text.contains("거절")) show(text)
+            if (!uiState.value.serverLinked) return@launch
+            delay(400)
+            if (settings.workingMonth.first() == next) quietSync(next)
+        }
+    }
+
+    /** 사용자가 누르지 않은 맞추기. 챙겨야 할 일이 있을 때만 알린다. */
+    private suspend fun quietSync(month: YearMonthKey) {
+        runSync(month)?.let { if (it.attention) show(it.text) }
+    }
+
+    private suspend fun runSync(month: YearMonthKey): SyncOutcome? {
+        syncing.value = true
+        return try {
+            withContext(Dispatchers.IO) { app.container.sync().syncNow(month) }.also {
+                if (it.synced) photoEpoch.value = photoEpoch.value + 1
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            syncing.value = false
         }
     }
 
@@ -295,29 +311,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val id = WorkspaceId.normalize(rawId)
             val secrets = settings.workspaceSecrets.first()
             val known = secrets.containsKey(id)
-            if (!known) {
-                val pwError = WorkspaceSecret.validate(password, confirm ?: password)
+            if (!known || confirm != null) {
+                val pwError = WorkspaceSecret.validate(password, confirm)
                 if (pwError != null) {
                     onResult(pwError)
                     return@launch
                 }
             }
             val staff = settings.staffName.first()
-            val serverErr = syncLogin(id, password, staff, managerPassword)
+            // 앞 공장의 맞추기가 도는 중에 공장이 바뀌면 자료가 섞인다. 끝난 뒤에 옮긴다.
+            val serverErr = SyncCoordinator.whileIdle {
+                syncLogin(id, password, staff, managerPassword, allowCreate = confirm != null)
+                    .also { if (it == null) enter(id, password) }
+            }
             if (serverErr == null) {
-                settings.setWorkspaceSecret(id, password)
-                settings.setWorkspaceId(id)
-                app.container.bind(id)
-                show(withContext(Dispatchers.IO) { app.container.sync().afterLogin(settings.workingMonth.first()) })
-                photoEpoch.value = photoEpoch.value + 1
+                show(firstSync())
                 onResult(null)
                 return@launch
             }
             val offlineOk = known && settings.verifyWorkspaceSecret(id, password) &&
                 serverErr.contains("연결")
             if (offlineOk) {
-                settings.clearTokens()
-                settings.setWorkspaceId(id)
+                SyncCoordinator.whileIdle {
+                    settings.clearTokens()
+                    enter(id, password)
+                }
                 show("오프라인으로 입장했습니다. 통신되면 서버와 맞춥니다")
                 onResult(null)
                 return@launch
@@ -346,12 +364,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val staff = settings.staffName.first()
-            val serverErr = syncLogin(id, password, staff, managerPassword)
+            val serverErr = SyncCoordinator.whileIdle {
+                syncLogin(id, password, staff, managerPassword, allowCreate = true)
+                    .also { if (it == null) enter(id, password) }
+            }
             if (serverErr == null) {
-                settings.setWorkspaceSecret(id, password)
-                app.container.bind(id)
-                show(withContext(Dispatchers.IO) { app.container.sync().afterLogin(settings.workingMonth.first()) })
-                photoEpoch.value = photoEpoch.value + 1
+                show(firstSync())
                 onResult(null)
                 return@launch
             }
@@ -364,50 +382,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun enter(id: String, password: String) = LocalWrites.run {
+        settings.setWorkspaceSecret(id, password)
+        settings.setWorkspaceId(id)
+        app.container.bind(id)
+    }
+
+    private suspend fun firstSync(): String {
+        val text = runCatching {
+            withContext(Dispatchers.IO) { app.container.sync().afterLogin(settings.workingMonth.first()) }
+        }.getOrElse { "공장에 들어왔지만 서버와 맞추지 못했습니다. 「서버와 맞추기」를 눌러 주세요" }
+        photoEpoch.value = photoEpoch.value + 1
+        return text
+    }
+
     fun syncNow() {
+        if (syncing.value) return
         viewModelScope.launch {
             val state = uiState.value
             if (state.workspaceId.isBlank()) return@launch
-            runCatching {
-                withContext(Dispatchers.IO) { app.container.sync().syncNow(state.month, state.role) }
-            }
-                .onSuccess {
-                    photoEpoch.value = photoEpoch.value + 1
-                    show(it)
-                }
-                .onFailure { show(it.message ?: "동기화에 실패했습니다") }
+            show(runSync(state.month)?.text ?: "맞추지 못했습니다. 잠시 뒤 다시 누르세요")
         }
     }
 
-    private suspend fun syncLogin(id: String, password: String, staff: String, managerPassword: String): String? {
+    private suspend fun syncLogin(
+        id: String,
+        password: String,
+        staff: String,
+        managerPassword: String,
+        allowCreate: Boolean
+    ): String? {
         return SyncCoordinator(settings, app.container.api, null)
-            .loginOrCreate(id, password, staff, managerPassword.trim())
+            .loginOrCreate(id, password, staff, managerPassword.trim(), allowCreate)
     }
 
     private suspend fun syncAfterChange() {
         val state = uiState.value
         if (!state.serverLinked) return
         runCatching {
-            withContext(Dispatchers.IO) { app.container.sync().pushNow(state.month, state.role) }
-        }.onSuccess { text ->
-            if (text.contains("로그인") || text.contains("거절") || text.contains("이 폰에 저장")) show(text)
-        }
+            withContext(Dispatchers.IO) { app.container.sync().pushNow(state.month) }
+        }.onSuccess { if (it.attention) show(it.text) }
     }
 
     /** 앱을 열거나 다시 돌아왔을 때 다른 폰 입력을 받는다. 너무 자주 받지 않도록 간격을 둔다. */
     fun refreshFromServer() {
+        if (syncing.value) return
         viewModelScope.launch {
             val state = uiState.value
-            if (!state.serverLinked || state.workspace == null) return@launch
+            if (!state.serverLinked || state.workspace == null || syncing.value) return@launch
             if (System.currentTimeMillis() - settings.lastSyncAt.first() < RESUME_SYNC_GAP_MS) return@launch
-            runCatching {
-                withContext(Dispatchers.IO) { app.container.sync().syncNow(state.month, state.role) }
-            }.onSuccess { text ->
-                photoEpoch.value = photoEpoch.value + 1
-                if (text.contains("로그인") || text.contains("거절")) show(text)
-            }
+            quietSync(state.month)
         }
     }
+
+    // 저장은 표 쓰기와 대기열 넣기를 한 묶음으로 한다. 화면이 갖고 있던 id는 번호로 다시 찾는다.
+    private suspend fun materialIdNow(id: Long): Long? =
+        repo.materialIdOf(id, uiState.value.workspace?.materials?.firstOrNull { it.id == id }?.codeNo)
+
+    private suspend fun productIdNow(id: Long): Long? =
+        repo.productIdOf(id, uiState.value.workspace?.products?.firstOrNull { it.id == id }?.codeNo)
+
+    private suspend fun finishedIdNow(id: Long): Long? =
+        repo.finishedIdOf(id, uiState.value.workspace?.finished?.firstOrNull { it.id == id }?.codeNo)
+
+    private suspend fun placeIdNow(id: Long): Long? =
+        repo.placeIdOf(id, uiState.value.workspace?.sequencePlaces?.firstOrNull { it.id == id }?.name)
 
     fun switchToStaff() {
         if (uiState.value.serverLinked) return
@@ -537,14 +576,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             show("자재번호 ${item.codeNo}은(는) 이미 「${taken.name}」이 쓰고 있습니다")
             return false
         }
-        val id = runCatching { repo.saveMaterial(item) }.getOrElse {
+        val closed = uiState.value.closed
+        val month = uiState.value.month
+        val saved = runCatching {
+            LocalWrites.run {
+                val now = if (item.id == 0L) 0L else materialIdNow(item.id) ?: return@run false
+                val id = repo.saveMaterial(item.copy(id = now))
+                if (opening != null && !closed) repo.setOpening(id, month, opening)
+                settings.markMastersDirty()
+                true
+            }
+        }.getOrElse {
             show("자재 저장 실패: ${it.message}")
             return false
         }
-        if (opening != null) {
-            repo.setOpening(id, uiState.value.month, opening)
+        if (!saved) {
+            show(GONE)
+            return false
         }
-        settings.markMastersDirty()
         if (photo != null) applyItemPhoto(photo)
         show("자재를 저장했습니다")
         viewModelScope.launch { syncAfterChange() }
@@ -559,15 +608,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val mat = uiState.value.workspace?.materials?.firstOrNull { it.id == id }
-            val err = repo.deleteMaterial(id)
+            val err = LocalWrites.run {
+                val now = materialIdNow(id) ?: return@run GONE
+                repo.deleteMaterial(now).also {
+                    if (it == null) settings.enqueue(SyncCoordinator.deleteMaterial(now, mat?.codeNo ?: 0))
+                }
+            }
             if (err != null) {
                 show(err)
                 onDone(false)
                 return@launch
             }
-            settings.enqueue(
-                SyncCoordinator.deleteMaterial(id, mat?.codeNo ?: 0)
-            )
             if (mat != null && mat.codeNo in 1..CodeNo.MAX) {
                 withContext(Dispatchers.IO) { app.container.photos().tombstone("material", mat.codeNo) }
                 photoEpoch.value = photoEpoch.value + 1
@@ -604,21 +655,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            val id = runCatching { repo.saveProduct(item, bom) }.getOrElse {
+            val state = uiState.value
+            val saved = runCatching {
+                LocalWrites.run {
+                    val now = if (item.id == 0L) 0L else productIdNow(item.id) ?: return@run false
+                    val lines = bom.map { it.copy(materialId = materialIdNow(it.materialId) ?: return@run false) }
+                    val id = repo.saveProduct(item.copy(id = now), lines)
+                    if (!state.closed) {
+                        if (plan != null) repo.setProductPlan(id, state.month, plan)
+                        if (opening != null || sequenceOpening != null) {
+                            repo.setProductOpening(
+                                id,
+                                state.month,
+                                opening ?: state.workspace?.products?.firstOrNull { it.id == item.id }?.opening ?: 0,
+                                sequenceOpening
+                            )
+                        }
+                    }
+                    settings.markMastersDirty()
+                    true
+                }
+            }.getOrElse {
                 show("단품 저장 실패: ${it.message}")
                 onDone(false)
                 return@launch
             }
-            if (plan != null) repo.setProductPlan(id, uiState.value.month, plan)
-            if (opening != null || sequenceOpening != null) {
-                repo.setProductOpening(
-                    id,
-                    uiState.value.month,
-                    opening ?: uiState.value.workspace?.products?.firstOrNull { it.id == id }?.opening ?: 0,
-                    sequenceOpening
-                )
+            if (!saved) {
+                show(GONE)
+                onDone(false)
+                return@launch
             }
-            settings.markMastersDirty()
             if (photo != null) applyItemPhoto(photo)
             show("단품을 저장했습니다")
             onDone(true)
@@ -634,13 +700,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val product = uiState.value.workspace?.products?.firstOrNull { it.id == id }
-            val err = repo.deleteProduct(id)
+            val err = LocalWrites.run {
+                val now = productIdNow(id) ?: return@run GONE
+                repo.deleteProduct(now).also {
+                    if (it == null) settings.enqueue(SyncCoordinator.deleteProduct(now, product?.codeNo ?: 0))
+                }
+            }
             if (err != null) {
                 show(err)
                 onDone(false)
                 return@launch
             }
-            settings.enqueue(SyncCoordinator.deleteProduct(id, product?.codeNo ?: 0))
             if (product != null && product.codeNo in 1..CodeNo.MAX) {
                 withContext(Dispatchers.IO) { app.container.photos().tombstone("product", product.codeNo) }
                 photoEpoch.value = photoEpoch.value + 1
@@ -665,7 +735,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (lines.size > 30) {
-                show("완성품 구성 단품은 30개까지입니다")
+                show("완제품 구성 단품은 30개까지입니다")
                 onDone(false)
                 return@launch
             }
@@ -685,14 +755,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            val id = runCatching { repo.saveFinished(item, lines, support) }.getOrElse {
+            val state = uiState.value
+            val saved = runCatching {
+                LocalWrites.run {
+                    val now = if (item.id == 0L) 0L else finishedIdNow(item.id) ?: return@run false
+                    val parts = lines.map { (pid, qty, placeId) ->
+                        Triple(
+                            productIdNow(pid) ?: return@run false,
+                            qty,
+                            if (placeId == 0L) 0L else placeIdNow(placeId) ?: return@run false
+                        )
+                    }
+                    val helps = support.map { (pid, qty) -> (productIdNow(pid) ?: return@run false) to qty }
+                    val id = repo.saveFinished(item.copy(id = now), parts, helps)
+                    if (plan != null && !state.closed) repo.setFinishedPlan(id, state.month, plan)
+                    settings.markMastersDirty()
+                    true
+                }
+            }.getOrElse {
                 show("완제품 저장 실패: ${it.message}")
                 onDone(false)
                 return@launch
             }
-            if (plan != null) repo.setFinishedPlan(id, uiState.value.month, plan)
-            settings.markMastersDirty()
-            show("완성품을 저장했습니다")
+            if (!saved) {
+                show(GONE)
+                onDone(false)
+                return@launch
+            }
+            show("완제품을 저장했습니다")
             onDone(true)
             syncAfterChange()
         }
@@ -707,8 +797,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val date = "%s-%02d".format(state.month.value, day)
             val item = state.workspace?.finished?.firstOrNull { it.id == finishedId }
-            repo.setFinishedProduction(finishedId, date, qty)
-            settings.enqueue(SyncCoordinator.finishedProduction(finishedId, date, qty, item?.codeNo ?: 0))
+            val saved = LocalWrites.run {
+                val now = finishedIdNow(finishedId) ?: return@run false
+                repo.setFinishedProduction(now, date, qty)
+                settings.enqueue(SyncCoordinator.finishedProduction(now, date, qty, item?.codeNo ?: 0))
+                true
+            }
+            if (!saved) {
+                show(GONE)
+                return@launch
+            }
             show(if (qty > 0) "완성품 실적을 저장했습니다. 구성 단품이 서열 재고에서 빠집니다" else "완성품 실적을 지웠습니다")
             syncAfterChange()
         }
@@ -721,13 +819,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            val err = repo.saveSequencePlace(name, id)
+            val clean = name.trim()
+            val old = uiState.value.workspace?.sequencePlaces?.firstOrNull { it.id == id }?.name
+            val err = LocalWrites.run {
+                val now = if (id == 0L) 0L else placeIdNow(id) ?: return@run GONE
+                repo.saveSequencePlace(clean, now).also {
+                    if (it != null) return@also
+                    if (old != null && old != clean) {
+                        settings.editPending { queue ->
+                            PendingQueue.renamePlace(queue, old, clean).put(SyncCoordinator.editPlace(old, clean))
+                        }
+                    }
+                    settings.markMastersDirty()
+                }
+            }
             if (err != null) {
                 show(err)
                 onDone(false)
                 return@launch
             }
-            settings.markMastersDirty()
             show(if (id == 0L) "서열장을 추가했습니다" else "서열장 이름을 고쳤습니다")
             onDone(true)
             syncAfterChange()
@@ -741,13 +851,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            val err = repo.deleteSequencePlace(id)
+            val old = uiState.value.workspace?.sequencePlaces?.firstOrNull { it.id == id }?.name.orEmpty()
+            val err = LocalWrites.run {
+                val now = placeIdNow(id) ?: return@run GONE
+                repo.deleteSequencePlace(now).also {
+                    if (it == null) {
+                        settings.enqueue(SyncCoordinator.editPlace(old, ""))
+                        settings.markMastersDirty()
+                    }
+                }
+            }
             if (err != null) {
                 show(err)
                 onDone(false)
                 return@launch
             }
-            settings.markMastersDirty()
             show("서열장을 지웠습니다")
             onDone(true)
             syncAfterChange()
@@ -765,8 +883,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show("마감된 달은 시작재고를 바꾸지 않습니다")
                 return@launch
             }
-            repo.setPlaceOpening(placeId, productId, state.month, qty)
-            settings.markMastersDirty()
+            val saved = LocalWrites.run {
+                val place = placeIdNow(placeId) ?: return@run false
+                val product = productIdNow(productId) ?: return@run false
+                repo.setPlaceOpening(place, product, state.month, qty)
+                settings.markMastersDirty()
+                true
+            }
+            if (!saved) {
+                show(GONE)
+                return@launch
+            }
             show("이 서열장 시작재고를 저장했습니다")
             syncAfterChange()
         }
@@ -791,65 +918,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val date = "%s-%02d".format(state.month.value, day)
             val product = state.workspace?.products?.firstOrNull { it.id == productId }
             val place = state.workspace?.sequencePlaces?.firstOrNull { it.id == placeId }
-            repo.setSequenceDay(placeId, productId, date, inbound, support, defect, note, release)
-            settings.enqueue(
-                SyncCoordinator.sequenceDay(
-                    placeId, place?.name.orEmpty(), productId, date,
-                    inbound, support, defect, note, product?.codeNo ?: 0, release
+            val saved = LocalWrites.run {
+                val placeNow = placeIdNow(placeId) ?: return@run false
+                val productNow = productIdNow(productId) ?: return@run false
+                repo.setSequenceDay(placeNow, productNow, date, inbound, support, defect, note, release)
+                settings.enqueue(
+                    SyncCoordinator.sequenceDay(
+                        placeNow, place?.name.orEmpty(), productNow, date,
+                        inbound, support, defect, note, product?.codeNo ?: 0, release
+                    )
                 )
-            )
+                true
+            }
+            if (!saved) {
+                show(GONE)
+                return@launch
+            }
             val cleared = inbound <= 0 && support <= 0 && defect <= 0 && release <= 0
             show(if (cleared) "이 날짜 서열 실적을 지웠습니다" else "서열 입고·반출·지원·불량을 저장했습니다")
-            syncAfterChange()
-        }
-    }
-
-    fun setSequenceShipment(productId: Long, day: Int, qty: Int) {
-        viewModelScope.launch {
-            val state = uiState.value
-            if (!state.canSaveSequence) {
-                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("출고 서열"))
-                return@launch
-            }
-            val date = "%s-%02d".format(state.month.value, day)
-            val product = state.workspace?.products?.firstOrNull { it.id == productId }
-            repo.setSequenceShipment(productId, date, qty)
-            settings.enqueue(SyncCoordinator.sequenceShipment(productId, date, qty, product?.codeNo ?: 0))
-            show(if (qty > 0) "단품출고(서열)를 저장했습니다. 사내 재고에서 서열로 옮깁니다" else "단품출고를 지웠습니다")
-            syncAfterChange()
-        }
-    }
-
-    fun setSequenceScrap(productId: Long, day: Int, qty: Int, note: String) {
-        viewModelScope.launch {
-            val state = uiState.value
-            if (!state.canSaveSequence) {
-                show(if (state.closed) "마감된 달은 실적을 수정하지 않습니다" else noSave("출고 서열"))
-                return@launch
-            }
-            val date = "%s-%02d".format(state.month.value, day)
-            val product = state.workspace?.products?.firstOrNull { it.id == productId }
-            repo.setSequenceScrap(productId, date, qty, note)
-            settings.enqueue(SyncCoordinator.sequenceScrap(productId, date, qty, note, product?.codeNo ?: 0))
-            show(if (qty > 0) "서열 폐기/불량을 저장했습니다. 자재와는 연결되지 않습니다" else "서열 폐기를 지웠습니다")
-            syncAfterChange()
-        }
-    }
-
-    fun setProductOpening(productId: Long, qty: Int) {
-        viewModelScope.launch {
-            val state = uiState.value
-            if (!state.canEditMasters) {
-                show(NO_MASTERS)
-                return@launch
-            }
-            if (state.closed) {
-                show("마감된 달은 시작재고를 바꾸지 않습니다")
-                return@launch
-            }
-            repo.setProductOpening(productId, state.month, qty)
-            settings.markMastersDirty()
-            show("단품 시작재고를 저장했습니다")
             syncAfterChange()
         }
     }
@@ -862,14 +948,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val item = uiState.value.workspace?.finished?.firstOrNull { it.id == id }
-            val err = repo.deleteFinished(id)
+            val err = LocalWrites.run {
+                val now = finishedIdNow(id) ?: return@run GONE
+                repo.deleteFinished(now).also {
+                    if (it == null) settings.enqueue(SyncCoordinator.deleteFinished(now, item?.codeNo ?: 0))
+                }
+            }
             if (err != null) {
                 show(err)
                 onDone(false)
                 return@launch
             }
-            settings.enqueue(SyncCoordinator.deleteFinished(id, item?.codeNo ?: 0))
-            show("완성품을 삭제했습니다")
+            show("완제품을 삭제했습니다")
             onDone(true)
             syncAfterChange()
         }
@@ -896,46 +986,69 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            if (!date.startsWith(state.month.value + "-") || runCatching { java.time.LocalDate.parse(date) }.isFailure) {
-                show("일자는 ${state.month.value}-DD 형식으로 이달 날짜를 넣으세요")
+            if (!isInMonth(date, state.month)) {
+                show("일자는 ${state.month.display()} 안의 날짜로 고르세요")
                 onDone(false)
                 return@launch
             }
             val mat = state.workspace?.materials?.firstOrNull { it.id == materialId }
-            repo.addMovement(
-                StockMovementEntity(
-                    materialId = materialId,
-                    type = type.name,
-                    qty = qty,
-                    unitPrice = mat?.unitPrice ?: 0.0,
-                    occurredOn = date,
-                    note = note,
-                    createdBy = state.staffName
-                )
-            )
-            settings.enqueue(
-                SyncCoordinator.movement(
-                    materialId, type.name, qty, mat?.unitPrice ?: 0.0, date, note, mat?.codeNo ?: 0
-                )
-            )
+            val saved = LocalWrites.run {
+                val now = materialIdNow(materialId) ?: return@run false
+                putMovement(now, type.name, qty, mat?.unitPrice ?: 0.0, date, note, mat?.codeNo ?: 0)
+                true
+            }
+            if (!saved) {
+                show(GONE)
+                onDone(false)
+                return@launch
+            }
             show("${type.label} ${formatQty(qty)} 반영")
             onDone(true)
             syncAfterChange()
         }
     }
 
-    private suspend fun enqueueMovementDelete(item: StockMovementEntity, codeNo: Int) {
-        val target = PendingAfterImport.MovementKey(codeNo, item.materialId, item.type, item.qty, item.occurredOn, item.unitPrice)
-        val cancelled = PendingAfterImport.cancelUnsentMovement(settings.pendingItems(), target)
-        if (cancelled != null) {
-            settings.setPendingItems(cancelled)
-            return
-        }
-        settings.enqueue(
-            SyncCoordinator.deleteMovement(
-                item.id, item.materialId, item.type, item.qty, item.unitPrice, item.occurredOn, codeNo
+    private fun isInMonth(date: String, month: YearMonthKey): Boolean =
+        date.startsWith(month.value + "-") && runCatching { LocalDate.parse(date) }.isSuccess
+
+    /** 표와 대기열에 함께 넣는다. LocalWrites 안에서 부른다. */
+    private suspend fun putMovement(
+        materialId: Long,
+        type: String,
+        qty: Double,
+        unitPrice: Double,
+        date: String,
+        note: String,
+        codeNo: Int
+    ) {
+        repo.addMovement(
+            StockMovementEntity(
+                materialId = materialId,
+                type = type,
+                qty = qty,
+                unitPrice = unitPrice,
+                occurredOn = date,
+                note = note,
+                createdBy = uiState.value.staffName
             )
         )
+        settings.enqueue(SyncCoordinator.movement(materialId, type, qty, unitPrice, date, note, codeNo))
+    }
+
+    /** 표에서 지우고, 아직 안 보낸 것이면 보내기를 취소하고 보낸 것이면 서버 삭제를 넣는다. */
+    private suspend fun dropMovement(item: StockMovementEntity): Boolean {
+        val codeNo = uiState.value.workspace?.materials?.firstOrNull { it.id == item.materialId }?.codeNo ?: 0
+        val materialId = materialIdNow(item.materialId) ?: return false
+        if (!repo.deleteMovement(item, materialId)) return false
+        val target = PendingAfterImport.MovementKey(codeNo, materialId, item.type, item.qty, item.occurredOn, item.unitPrice)
+        settings.editPending { queue ->
+            PendingAfterImport.cancelUnsentMovement(queue, target) ?: queue.put(
+                SyncCoordinator.deleteMovement(
+                    item.id, materialId, item.type, item.qty, item.unitPrice, item.occurredOn, codeNo
+                )
+            )
+        }
+        return true
     }
 
     fun deleteMovement(item: StockMovementEntity) {
@@ -945,10 +1058,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show(if (state.closed) "마감된 달은 삭제할 수 없습니다" else noSave("이 이력"))
                 return@launch
             }
-            val mat = uiState.value.workspace?.materials?.firstOrNull { it.id == item.materialId }
-            enqueueMovementDelete(item, mat?.codeNo ?: 0)
-            repo.deleteMovement(item)
-            show("이력을 삭제했습니다")
+            val gone = LocalWrites.run { !dropMovement(item) }
+            show(if (gone) "이미 지워졌거나 바뀐 이력입니다" else "이력을 삭제했습니다")
             syncAfterChange()
         }
     }
@@ -961,11 +1072,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (qty < 0.0 || qty.isNaN() || qty.isInfinite()) {
-                show("수량은 0보다 크게 입력하세요")
+                show("수량은 0 이상으로 입력하세요")
                 return@launch
             }
-            val mat = state.workspace?.materials?.firstOrNull { it.id == old.materialId }
-            val codeNo = mat?.codeNo ?: 0
+            val occurredOn = date.ifBlank { old.occurredOn }
+            if (!isInMonth(occurredOn, state.month)) {
+                show("일자는 ${state.month.display()} 안의 날짜로 고르세요")
+                return@launch
+            }
+            val codeNo = state.workspace?.materials?.firstOrNull { it.id == old.materialId }?.codeNo ?: 0
             val keptNote = if (
                 old.note.startsWith("생산불량") && !state.canSaveMaterialOut && !note.startsWith("생산불량")
             ) {
@@ -973,32 +1088,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 note
             }
-            enqueueMovementDelete(old, codeNo)
-            repo.deleteMovement(old)
-            if (qty == 0.0) {
-                show("이력을 삭제했습니다")
-                syncAfterChange()
-                return@launch
-            }
-            val occurredOn = date.ifBlank { old.occurredOn }
             val label = runCatching { MovementType.valueOf(old.type).label }.getOrDefault(old.type)
-            repo.addMovement(
-                StockMovementEntity(
-                    materialId = old.materialId,
-                    type = old.type,
-                    qty = qty,
-                    unitPrice = old.unitPrice,
-                    occurredOn = occurredOn,
-                    note = keptNote,
-                    createdBy = state.staffName
-                )
+            val done = LocalWrites.run {
+                val now = materialIdNow(old.materialId) ?: return@run false
+                if (!dropMovement(old)) return@run false
+                if (qty > 0.0) putMovement(now, old.type, qty, old.unitPrice, occurredOn, keptNote, codeNo)
+                true
+            }
+            show(
+                when {
+                    !done -> "이미 지워졌거나 바뀐 이력입니다"
+                    qty == 0.0 -> "이력을 삭제했습니다"
+                    else -> "$label ${formatQty(qty)}(으)로 고쳤습니다"
+                }
             )
-            settings.enqueue(
-                SyncCoordinator.movement(
-                    old.materialId, old.type, qty, old.unitPrice, occurredOn, keptNote, codeNo
-                )
-            )
-            show("$label $qty 로 고쳤습니다")
             syncAfterChange()
         }
     }
@@ -1014,9 +1117,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show(NO_MASTERS)
                 return@launch
             }
-            repo.setProductPlan(productId, state.month, qty)
-            settings.markMastersDirty()
-            show("이달 생산계획을 $qty 로 저장했습니다")
+            val saved = LocalWrites.run {
+                val now = productIdNow(productId) ?: return@run false
+                repo.setProductPlan(now, state.month, qty)
+                settings.markMastersDirty()
+                true
+            }
+            if (!saved) {
+                show(GONE)
+                return@launch
+            }
+            show("이달 생산계획을 저장했습니다")
             syncAfterChange()
         }
     }
@@ -1030,45 +1141,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val date = "%s-%02d".format(state.month.value, day)
             val product = state.workspace?.products?.firstOrNull { it.id == productId }
-            repo.setProduction(productId, date, qty)
-            settings.enqueue(SyncCoordinator.production(productId, date, qty, product?.codeNo ?: 0))
             val marker = "생산불량 NO.${product?.codeNo ?: 0} $date"
-            val olds = state.workspace?.movements?.filter { it.occurredOn == date && it.note == marker }.orEmpty()
-            olds.forEach { old ->
-                val mat = state.workspace?.materials?.firstOrNull { it.id == old.materialId }
-                enqueueMovementDelete(old, mat?.codeNo ?: 0)
-                repo.deleteMovement(old)
-            }
-            if (defect > 0 && product != null) {
-                product.bom.forEach { line ->
+            val saved = LocalWrites.run {
+                val now = productIdNow(productId) ?: return@run false
+                repo.setProduction(now, date, qty)
+                settings.enqueue(SyncCoordinator.production(now, date, qty, product?.codeNo ?: 0))
+                repo.movementsNoted(date, marker).forEach { dropMovement(it) }
+                if (defect > 0) product?.bom?.forEach { line ->
                     val scrapQty = defect * line.usQty
                     if (scrapQty <= 0.0) return@forEach
-                    val mat = state.workspace?.materials?.firstOrNull { it.id == line.materialId }
-                    repo.addMovement(
-                        kr.baraplt.material.data.entity.StockMovementEntity(
-                            materialId = line.materialId,
-                            type = kr.baraplt.material.domain.MovementType.SCRAP.name,
-                            qty = scrapQty,
-                            unitPrice = mat?.unitPrice ?: line.unitPrice,
-                            occurredOn = date,
-                            note = marker,
-                            createdBy = state.staffName
-                        )
-                    )
-                    settings.enqueue(
-                        SyncCoordinator.movement(
-                            line.materialId,
-                            kr.baraplt.material.domain.MovementType.SCRAP.name,
-                            scrapQty,
-                            mat?.unitPrice ?: line.unitPrice,
-                            date,
-                            marker,
-                            mat?.codeNo ?: line.materialNo
-                        )
+                    val material = materialIdNow(line.materialId) ?: return@forEach
+                    val price = state.workspace?.materials?.firstOrNull { it.id == line.materialId }?.unitPrice
+                    putMovement(
+                        material, MovementType.SCRAP.name, scrapQty, price ?: line.unitPrice, date, marker, line.materialNo
                     )
                 }
+                true
             }
-            show(if (defect > 0) "생산 $qty, 불량 $defect 를 저장했습니다" else "생산실적을 저장했습니다")
+            if (!saved) {
+                show(GONE)
+                return@launch
+            }
+            show(if (defect > 0) "생산 $qty, 불량 ${defect}을(를) 저장했습니다" else "생산실적을 저장했습니다")
             syncAfterChange()
         }
     }
@@ -1084,9 +1178,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show("마감된 달은 조정할 수 없습니다")
                 return@launch
             }
-            repo.applyStocktake(state.month, counts, notes, state.staffName, date)
+            if (!isInMonth(date, state.month)) {
+                show("실사일은 ${state.month.display()} 안의 날짜로 고르세요")
+                return@launch
+            }
             val codes = state.workspace?.materials?.associate { it.id to it.codeNo }.orEmpty()
-            settings.enqueue(SyncCoordinator.stocktake(state.month.value, date, counts, codes, notes))
+            LocalWrites.run {
+                val ids = counts.keys.mapNotNull { id -> materialIdNow(id)?.let { id to it } }.toMap()
+                val countsNow = counts.entries.mapNotNull { (id, qty) -> ids[id]?.let { it to qty } }.toMap()
+                val notesNow = notes.entries.mapNotNull { (id, note) -> ids[id]?.let { it to note } }.toMap()
+                val codesNow = codes.entries.mapNotNull { (id, code) -> ids[id]?.let { it to code } }.toMap()
+                repo.applyStocktake(state.month, countsNow, notesNow, state.staffName, date)
+                settings.enqueue(SyncCoordinator.stocktake(state.month.value, date, countsNow, codesNow, notesNow))
+            }
             show("재고조사 차이를 조정했습니다")
             syncAfterChange()
         }
@@ -1099,8 +1203,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show("마감은 관리책임자만 할 수 있습니다")
                 return@launch
             }
-            repo.closeMonth(state.month, state.staffName.ifBlank { "관리책임자" })
-            settings.enqueue(SyncCoordinator.close(state.month.value))
+            if (state.closed) return@launch
+            LocalWrites.run {
+                repo.closeMonth(state.month, state.staffName.ifBlank { "관리책임자" })
+                settings.enqueue(SyncCoordinator.close(state.month.value))
+            }
             show("${state.month.display()}을 마감하고 다음 달 시작재고를 넘겼습니다")
             syncAfterChange()
         }
@@ -1109,8 +1216,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun reopenMonth() {
         viewModelScope.launch {
             if (uiState.value.role != UserRole.MANAGER) return@launch
-            repo.reopenMonth(uiState.value.month)
-            settings.enqueue(SyncCoordinator.reopen(uiState.value.month.value))
+            val month = uiState.value.month
+            LocalWrites.run {
+                repo.reopenMonth(month)
+                settings.enqueue(SyncCoordinator.reopen(month.value))
+            }
             show("마감을 해제했습니다. 고친 뒤 다시 마감해야 다음 달 시작재고가 새로 맞춰집니다")
             syncAfterChange()
         }
@@ -1122,8 +1232,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show("샘플 넣기는 관리책임자만 할 수 있습니다")
                 return@launch
             }
-            repo.seedSample()
-            settings.markMastersDirty()
+            LocalWrites.run {
+                repo.seedSample()
+                settings.markMastersDirty()
+            }
             settings.setWorkingMonth(YearMonthKey(2026, 8))
             show("엑셀 샘플 데이터를 이 폰에만 넣었습니다. 서버에 올리려면 「서버와 맞추기」를 누르세요")
         }
@@ -1157,12 +1269,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (plan.changes.isEmpty()) return@launch
-            runCatching { repo.applyBomImport(plan.changes) }
+            runCatching {
+                LocalWrites.run {
+                    repo.applyBomImport(plan.changes)
+                    settings.markMastersDirty()
+                }
+            }
                 .onFailure {
                     show("투입자재 반영 실패: ${it.message}")
                     return@launch
                 }
-            settings.markMastersDirty()
             show("단품 ${plan.changes.size}개의 투입자재를 바꿨습니다")
             syncAfterChange()
         }
@@ -1175,10 +1291,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             runCatching {
-                repo.restoreBundle(BackupIo.fromJson(text))
-                settings.markMastersDirty()
+                val bundle = withContext(Dispatchers.Default) { BackupIo.fromBackup(text) }
+                LocalWrites.run {
+                    repo.restoreBundle(bundle)
+                    settings.markMastersDirty()
+                }
                 show("백업을 이 폰에만 복원했습니다. 서버에 올리려면 「서버와 맞추기」를 누르세요")
-            }.onFailure { show("복원에 실패했습니다: ${it.message}") }
+            }.onFailure { show("복원하지 못했습니다. 이 앱에서 저장한 백업 파일(JSON)인지 확인하세요") }
         }
     }
 

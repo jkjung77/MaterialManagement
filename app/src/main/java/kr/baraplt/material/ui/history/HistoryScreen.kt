@@ -1,5 +1,12 @@
 package kr.baraplt.material.ui.history
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import kr.baraplt.material.ui.components.movementLabel
+import kr.baraplt.material.ui.components.MovementDeleteDialog
+import kr.baraplt.material.ui.components.MovementEditDialog
+import kr.baraplt.material.ui.components.EDITABLE_MOVEMENT_TYPES
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -7,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +34,6 @@ import kr.baraplt.material.ui.AppViewModel
 import kr.baraplt.material.ui.components.AppCard
 import kr.baraplt.material.ui.components.AppScreenScaffold
 import kr.baraplt.material.ui.components.DayGrid
-import kr.baraplt.material.ui.components.GhostButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,10 +44,12 @@ fun HistoryScreen(
 ) {
     var type by remember { mutableStateOf<String?>(null) }
     var selectedDay by remember(state.month) { mutableStateOf<Int?>(null) }
+    var editing by remember { mutableStateOf<StockMovementEntity?>(null) }
     var deleting by remember { mutableStateOf<StockMovementEntity?>(null) }
     val materials = state.workspace?.materials?.associateBy { it.id }.orEmpty()
     val monthRows = state.workspace?.movements.orEmpty()
         .filter { type == null || it.type == type }
+        .sortedWith(compareByDescending<StockMovementEntity> { it.occurredOn }.thenByDescending { it.id })
     val marked = monthRows
         .mapNotNull { it.occurredOn.takeLast(2).toIntOrNull() }
         .distinct()
@@ -55,12 +62,15 @@ fun HistoryScreen(
     }
     AppScreenScaffold(title = "자재입출고 이력", onBack = onBack) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(selected = type == null, onClick = { type = null }, label = { Text("전체") })
                     MovementType.entries.forEach { t ->
                         FilterChip(selected = type == t.name, onClick = { type = t.name }, label = { Text(t.label) })
@@ -70,9 +80,9 @@ fun HistoryScreen(
             item {
                 Text(
                     if (selectedDay == null) {
-                        "날짜를 누르면 그날 이력만 보입니다. 같은 날짜를 다시 누르면 이달 전체가 나옵니다."
+                        "${state.month.display()} ${rows.size}건 · 날짜를 누르면 그날만 보입니다."
                     } else {
-                        "${state.month.month}월 ${selectedDay}일 · ${rows.size}건"
+                        "${state.month.month}월 ${selectedDay}일 ${rows.size}건 · 다시 누르면 이달 전체가 나옵니다."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -92,16 +102,28 @@ fun HistoryScreen(
             }
             items(rows, key = { it.id }) { mv ->
                 val mat = materials[mv.materialId]
-                val label = runCatching { MovementType.valueOf(mv.type).label }.getOrDefault(mv.type)
                 AppCard {
-                    Text("$label  ${mat?.name ?: "?"}", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${mv.occurredOn} · ${formatQty(mv.qty)} ${mat?.unit.orEmpty()} · ${mv.createdBy}",
-                        style = MaterialTheme.typography.bodyMedium
+                        "${movementLabel(mv.type)} ${formatQty(mv.qty)} ${mat?.unit.orEmpty()}",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        if (mat != null) "NO.${mat.codeNo}  ${mat.name}" else "지워진 자재",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        listOf(mv.occurredOn, mv.createdBy).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (mv.note.isNotBlank()) Text(mv.note, style = MaterialTheme.typography.bodyMedium)
                     if (state.canEditMovement(mv.type, mv.note)) {
-                        GhostButton("삭제") { deleting = mv }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            if (mv.type in EDITABLE_MOVEMENT_TYPES) {
+                                TextButton(onClick = { editing = mv }) { Text("수정") }
+                            }
+                            TextButton(onClick = { deleting = mv }) { Text("삭제") }
+                        }
                     }
                 }
             }
@@ -115,23 +137,16 @@ fun HistoryScreen(
             }
         }
     }
-    val doomed = deleting
-    if (doomed != null) {
-        val mat = materials[doomed.materialId]
-        val label = runCatching { MovementType.valueOf(doomed.type).label }.getOrDefault(doomed.type)
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("삭제할까요?") },
-            text = { Text("$label  ${mat?.name ?: "?"} · ${doomed.occurredOn} · ${formatQty(doomed.qty)} ${mat?.unit.orEmpty()}") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteMovement(doomed)
-                    deleting = null
-                }) { Text("예") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("아니오") }
-            }
-        )
+    editing?.let { line ->
+        val mat = materials[line.materialId]
+        MovementEditDialog(line, mat?.unit.orEmpty(), state.month, onDismiss = { editing = null }) { qty, date, note ->
+            vm.replaceMovement(line, qty, date, note)
+        }
+    }
+    deleting?.let { line ->
+        val mat = materials[line.materialId]
+        MovementDeleteDialog(line, mat?.name.orEmpty(), mat?.unit.orEmpty(), onDismiss = { deleting = null }) {
+            vm.deleteMovement(line)
+        }
     }
 }
