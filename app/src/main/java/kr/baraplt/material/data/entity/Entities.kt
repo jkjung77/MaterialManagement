@@ -53,7 +53,11 @@ data class ProductEntity(
     val isActive: Boolean = true,
     val updatedAt: Long = System.currentTimeMillis(),
     val barcode: String = "",
-    val safetyStock: Int = 0
+    val safetyStock: Int = 0,
+    /** 생산하면 입고될 자재. 0이면 단품 재고로만 센다. */
+    val madeMaterialId: Long = 0,
+    /** 이 날짜(yyyy-MM-dd)부터 생산한 수량이 자재로 들어간다. */
+    val madeFrom: String = ""
 )
 
 @Entity(

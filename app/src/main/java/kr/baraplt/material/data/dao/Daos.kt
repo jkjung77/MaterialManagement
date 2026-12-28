@@ -116,6 +116,9 @@ interface MovementDao {
 
 @Dao
 interface ProductDao {
+    @Query("SELECT COUNT(*) FROM products WHERE madeMaterialId = :materialId")
+    suspend fun countMaking(materialId: Long): Int
+
     @Query("SELECT * FROM products WHERE isActive = 1 ORDER BY codeNo")
     fun observeActive(): Flow<List<ProductEntity>>
 

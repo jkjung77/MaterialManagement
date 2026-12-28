@@ -47,7 +47,7 @@ fun HistoryScreen(
     var editing by remember { mutableStateOf<StockMovementEntity?>(null) }
     var deleting by remember { mutableStateOf<StockMovementEntity?>(null) }
     val materials = state.workspace?.materials?.associateBy { it.id }.orEmpty()
-    val monthRows = state.workspace?.movements.orEmpty()
+    val monthRows = (state.workspace?.movements.orEmpty() + state.workspace?.madeRows.orEmpty())
         .filter { type == null || it.type == type }
         .sortedWith(compareByDescending<StockMovementEntity> { it.occurredOn }.thenByDescending { it.id })
     val marked = monthRows
@@ -104,7 +104,7 @@ fun HistoryScreen(
                 val mat = materials[mv.materialId]
                 AppCard {
                     Text(
-                        "${movementLabel(mv.type)} ${formatQty(mv.qty)} ${mat?.unit.orEmpty()}",
+                        "${if (mv.id < 0) "자체생산 입고" else movementLabel(mv.type)} ${formatQty(mv.qty)} ${mat?.unit.orEmpty()}",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
@@ -117,7 +117,7 @@ fun HistoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (mv.note.isNotBlank()) Text(mv.note, style = MaterialTheme.typography.bodyMedium)
-                    if (state.canEditMovement(mv.type, mv.note)) {
+                    if (mv.id > 0 && state.canEditMovement(mv.type, mv.note)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             if (mv.type in EDITABLE_MOVEMENT_TYPES) {
                                 TextButton(onClick = { editing = mv }) { Text("수정") }

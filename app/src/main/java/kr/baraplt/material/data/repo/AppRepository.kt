@@ -30,6 +30,8 @@ import kr.baraplt.material.domain.BomImport
 import kr.baraplt.material.domain.BomLine
 import kr.baraplt.material.domain.FinishedSnapshot
 import kr.baraplt.material.domain.FinishedPlanRollup
+import kr.baraplt.material.domain.DatedQty
+import kr.baraplt.material.domain.MadeMaterial
 import kr.baraplt.material.domain.MaterialDeletePolicy
 import kr.baraplt.material.domain.ProductDeletePolicy
 import kr.baraplt.material.domain.MaterialSnapshot
@@ -153,6 +155,15 @@ class AppRepository(private val db: AppDatabase) {
             bomByProduct.mapValues { e -> e.value.map { it.materialId to it.usQty } }
         )
         val movesByMaterial = movements.groupBy { it.materialId }
+        val materialIds = materials.map { it.id }.toHashSet()
+        val makerOf = products.filter { it.madeMaterialId in materialIds && it.madeFrom.isNotBlank() }
+        val inflow = MadeMaterial.inflow(
+            makerOf.map { MadeMaterial.Link(it.id, it.madeMaterialId, it.madeFrom) },
+            production.map { DatedQty(it.productId, it.workDate, it.qty) }
+        )
+        val madeByMaterial = inflow.groupBy { it.materialId }.mapValues { e -> e.value.sumOf { it.qty } }
+        val madeByProduct = inflow.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.qty } }
+        val makersByMaterial = makerOf.groupBy({ it.madeMaterialId }, { "NO.${it.codeNo} ${it.name}" })
         val materialSnaps = materials.map { m ->
             val monthMoves = movesByMaterial[m.id].orEmpty()
             fun sum(type: MovementType) = monthMoves.filter { it.type == type.name }.sumOf { it.qty }
@@ -175,10 +186,13 @@ class AppRepository(private val db: AppDatabase) {
                 adjust = sum(MovementType.ADJUST),
                 usage = usage[m.id] ?: 0.0,
                 purchaseAmount = inboundMoves.sumOf { it.qty * it.unitPrice },
-                scrapCost = scrapMoves.sumOf { it.qty * it.unitPrice }
+                scrapCost = scrapMoves.sumOf { it.qty * it.unitPrice },
+                made = (madeByMaterial[m.id] ?: 0).toDouble(),
+                makers = makersByMaterial[m.id].orEmpty()
             )
         }
         val materialById = materials.associateBy { it.id }
+        val linkedProducts = makerOf.map { it.id }.toHashSet()
         val daysByProduct = sequenceDays.groupBy { it.productId }
         val compsByProduct = comps.groupBy { it.productId }
         val productPlanOf = productPlans.associate { it.productId to it.qty }
@@ -236,7 +250,10 @@ class AppRepository(private val db: AppDatabase) {
                 sequenceScrap = scrapByProduct[p.id] ?: 0,
                 places = placeLines,
                 foldedFinished = folded,
-                released = placeLines.sumOf { it.release }
+                released = placeLines.sumOf { it.release },
+                madeMaterialId = if (p.id in linkedProducts) p.madeMaterialId else 0,
+                madeFrom = if (p.id in linkedProducts) p.madeFrom else "",
+                toMaterial = madeByProduct[p.id] ?: 0
             )
         }
         val productById = productSnaps.associateBy { it.id }
@@ -283,7 +300,8 @@ class AppRepository(private val db: AppDatabase) {
         val report = MonthReport(
             yearMonth = month,
             salesAmount = productSnaps.sumOf { it.salesAmount },
-            usageAmount = productSnaps.sumOf { it.usageAmount },
+            // 자재로 들어간 생산은 그 자재를 쓰는 단품에서 한 번만 센다.
+            usageAmount = productSnaps.sumOf { it.soldUsageAmount },
             purchaseAmount = materialSnaps.sumOf { it.purchaseAmount },
             scrapCost = materialSnaps.sumOf { it.scrapCost },
             producedQty = productSnaps.sumOf { it.produced },
@@ -298,8 +316,11 @@ class AppRepository(private val db: AppDatabase) {
             finishedSnaps.associate { it.id to it.monthPlan },
             finishedSnaps.associate { f -> f.id to f.productIds.mapIndexed { i, pid -> pid to f.qtyAt(i) } },
             productSnaps.associate { it.id to it.bom.map { line -> line.materialId to line.usQty } },
-            productSnaps.associate { it.id to StockCalculator.productShortfall(it.inhouse, it.safetyStock) },
-            productSnaps.associate { it.id to it.monthPlan }
+            productSnaps.filter { it.madeMaterialId == 0L }
+                .associate { it.id to StockCalculator.productShortfall(it.inhouse, it.safetyStock) },
+            productSnaps.associate { it.id to it.monthPlan },
+            makers = makerOf.associate { it.id to it.madeMaterialId },
+            materialStock = materialSnaps.associate { it.id to it.current }
         )
         val materialsWithNeed = materialSnaps.map { m -> m.copy(planNeed = required[m.id] ?: 0.0) }
         val requiredList = materialsWithNeed.mapNotNull { m ->
@@ -307,8 +328,21 @@ class AppRepository(private val db: AppDatabase) {
             if (need <= 0.0 && m.status == kr.baraplt.material.domain.StockStatus.OK) return@mapNotNull null
             val shortage = (need - m.current).coerceAtLeast(0.0)
             if (shortage <= 0.0 && m.status == kr.baraplt.material.domain.StockStatus.OK) return@mapNotNull null
-            RequiredMaterial(m.id, m.codeNo, m.name, m.unit, m.current, need, shortage, m.leadTimeDays)
+            RequiredMaterial(m.id, m.codeNo, m.name, m.unit, m.current, need, shortage, m.leadTimeDays, m.makers.isNotEmpty())
         }.sortedByDescending { it.shortage }
+
+        val productNameOf = products.associate { it.id to "NO.${it.codeNo} ${it.name}" }
+        val madeRows = inflow.mapIndexed { i, line ->
+            StockMovementEntity(
+                id = -(i + 1L),
+                materialId = line.materialId,
+                type = MovementType.INBOUND.name,
+                qty = line.qty.toDouble(),
+                unitPrice = 0.0,
+                occurredOn = line.workDate,
+                note = "단품 ${productNameOf[line.productId]} 생산"
+            )
+        }
 
         return Workspace(
             month = month,
@@ -324,7 +358,8 @@ class AppRepository(private val db: AppDatabase) {
             sequenceShipments = sequenceShipments,
             sequenceScraps = sequenceScraps,
             sequencePlaces = places,
-            sequenceDays = sequenceDays
+            sequenceDays = sequenceDays,
+            madeRows = madeRows
         )
     }
 
@@ -339,7 +374,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteMaterial(id: Long): String? = db.withTransaction {
         val reason = MaterialDeletePolicy.blockReason(
             db.movements().countForMaterial(id),
-            db.bom().countForMaterial(id)
+            db.bom().countForMaterial(id),
+            db.products().countMaking(id)
         )
         if (reason != null) return@withTransaction reason
         db.openings().deleteForMaterial(id)
@@ -387,7 +423,15 @@ class AppRepository(private val db: AppDatabase) {
 
     suspend fun saveProduct(item: ProductEntity, bom: List<ProductBomEntity>): Long = db.withTransaction {
         val id = if (item.id == 0L) db.products().insert(item) else {
-            db.products().update(item.copy(updatedAt = System.currentTimeMillis()))
+            // 자재 연결은 linkMadeMaterial로만 바꾼다. 기초정보 수정이 연결을 지우지 않게 지금 값을 이어 쓴다.
+            val now = db.products().get(item.id)
+            db.products().update(
+                item.copy(
+                    updatedAt = System.currentTimeMillis(),
+                    madeMaterialId = now?.madeMaterialId ?: 0,
+                    madeFrom = now?.madeFrom.orEmpty()
+                )
+            )
             item.id
         }
         db.bom().deleteForProduct(id)
@@ -395,6 +439,49 @@ class AppRepository(private val db: AppDatabase) {
             db.bom().upsertAll(bom.mapIndexed { i, line -> line.copy(id = 0, productId = id, sortOrder = i) })
         }
         id
+    }
+
+    /**
+     * [productId] 단품을 [from] 날짜부터 생산하면 자재로 들어가게 한다. [materialId]가 없으면 [draft]로 자재를 새로 만든다.
+     * [moveOpening]이면 그달 사내 시작재고도 자재 시작재고로 옮긴다.
+     */
+    suspend fun linkMadeMaterial(
+        productId: Long,
+        materialId: Long?,
+        draft: MaterialEntity?,
+        from: String,
+        moveOpening: Boolean
+    ): String? = db.withTransaction {
+        val product = db.products().get(productId) ?: return@withTransaction "단품을 찾을 수 없습니다"
+        val reason = MadeMaterial.blockReason(
+            inFinished = db.composition().countForProduct(productId) + db.support().countForProduct(productId) > 0,
+            inOwnBom = db.bom().forProduct(productId).any { it.materialId == materialId }
+        )
+        if (reason != null) return@withTransaction reason
+        val target = materialId ?: run {
+            val used = db.materials().getAll().map { it.codeNo }.toHashSet()
+            val code = nextMaterialNo().takeIf { it !in used } ?: (1..CodeNo.MAX).firstOrNull { it !in used }
+                ?: return@withTransaction "자재번호 ${CodeNo.MAX}개를 다 썼습니다"
+            db.materials().insert((draft ?: return@withTransaction "자재를 고르세요").copy(id = 0, codeNo = code))
+        }
+        db.products().update(
+            product.copy(madeMaterialId = target, madeFrom = from, updatedAt = System.currentTimeMillis())
+        )
+        if (moveOpening) {
+            val month = YearMonthKey.parse(from.take(7))
+            val qty = db.productOpenings().forMonth(month.value).firstOrNull { it.productId == productId }?.qty ?: 0
+            if (qty > 0) {
+                val before = db.openings().forMonth(month.value).firstOrNull { it.materialId == target }?.qty ?: 0.0
+                setOpening(target, month, before + qty)
+                setProductOpening(productId, month, 0)
+            }
+        }
+        null
+    }
+
+    suspend fun unlinkMadeMaterial(productId: Long) = db.withTransaction {
+        val product = db.products().get(productId) ?: return@withTransaction
+        db.products().update(product.copy(madeMaterialId = 0, madeFrom = "", updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun planBomImport(rows: List<List<String>>): BomImport.Plan = withContext(Dispatchers.IO) {
@@ -812,7 +899,9 @@ data class Workspace(
     val sequenceShipments: List<SequenceShipmentEntity> = emptyList(),
     val sequenceScraps: List<SequenceScrapEntity> = emptyList(),
     val sequencePlaces: List<SequencePlaceEntity> = emptyList(),
-    val sequenceDays: List<SequenceDayEntity> = emptyList()
+    val sequenceDays: List<SequenceDayEntity> = emptyList(),
+    /** 자체생산 입고를 이력에 보여 주기 위한 줄. 저장된 기록이 아니라 생산실적에서 만들고, id가 음수다. */
+    val madeRows: List<StockMovementEntity> = emptyList()
 )
 
 data class BackupBundle(

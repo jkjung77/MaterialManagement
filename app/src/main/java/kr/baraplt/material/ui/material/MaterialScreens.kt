@@ -163,7 +163,7 @@ fun MaterialDetailScreen(
     var editing by remember { mutableStateOf<StockMovementEntity?>(null) }
     var deleting by remember { mutableStateOf<StockMovementEntity?>(null) }
     val m = state.workspace?.materials?.firstOrNull { it.id == materialId }
-    val lines = state.workspace?.movements.orEmpty()
+    val lines = (state.workspace?.movements.orEmpty() + state.workspace?.madeRows.orEmpty())
         .filter { it.materialId == materialId && it.type in EDITABLE_MOVEMENT_TYPES }
         .sortedWith(compareByDescending<StockMovementEntity> { it.occurredOn }.thenByDescending { it.id })
     AppScreenScaffold(title = m?.name ?: "자재", onBack = onBack) { padding ->
@@ -191,6 +191,7 @@ fun MaterialDetailScreen(
                     KeyValue("계획 필요수량", "${formatQty(m.planNeed)} ${m.unit}")
                     KeyValue("시작재고", formatQty(m.opening))
                     KeyValue("입고", formatQty(m.inbound))
+                    if (m.makers.isNotEmpty()) KeyValue("자체생산 입고", formatQty(m.made))
                     KeyValue("생산투입", formatQty(m.usage))
                     KeyValue("반출", formatQty(m.outbound))
                     KeyValue("폐기", formatQty(m.scrap))
@@ -218,18 +219,19 @@ fun MaterialDetailScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (m.makers.isNotEmpty()) item { MadeNotice(m) }
             if (lines.isEmpty()) {
                 item { Text("이달 입고·폐기·반출이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
             }
             items(lines, key = { "mv-${it.id}" }) { mv ->
-                val label = movementLabel(mv.type)
+                val label = if (mv.id < 0) "자체생산 입고" else movementLabel(mv.type)
                 AppCard {
                     Text("$label  ${formatQty(mv.qty)} ${m.unit}", style = MaterialTheme.typography.titleMedium)
                     Text(mv.occurredOn, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mv.note.isNotBlank()) {
                         Text(mv.note, style = MaterialTheme.typography.bodyMedium)
                     }
-                    if (state.canEditMovement(mv.type, mv.note)) {
+                    if (mv.id > 0 && state.canEditMovement(mv.type, mv.note)) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -480,6 +482,7 @@ fun MovementScreen(
                     )
                 }
             }
+            if (typeName == "INBOUND" && selected != null && selected.makers.isNotEmpty()) item { MadeNotice(selected) }
             item { NumberField(qty, { qty = it }, "수량", suffix = selected?.unit) }
             item { DateField(date, { date = it }, state.month, "일자") }
             item { TextFieldPlain(note, { note = it }, "메모") }
@@ -516,6 +519,15 @@ fun MovementScreen(
             }
         }
     }
+}
+
+@Composable
+private fun MadeNotice(m: MaterialSnapshot) {
+    Text(
+        "단품 ${m.makers.joinToString(", ")} 생산분은 저절로 입고됩니다. 생산한 수량을 입고로 또 넣지 마세요. 고칠 때는 생산실적에서 고칩니다.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.primary
+    )
 }
 
 @Composable

@@ -158,6 +158,7 @@ fun ReportScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (p.toMaterial > 0) KeyValue("자재로 입고", formatInt(p.toMaterial))
                         KeyValue("생산금액", "${formatMoney(p.salesAmount)}원")
                         KeyValue("투입자재비용", "${formatMoney(p.usageAmount)}원")
                         KeyValue("자재비율", formatPct(p.materialRatio))
@@ -165,7 +166,7 @@ fun ReportScreen(
                 }
                 item { SectionTitle("자재별") }
                 item { AppSearchField(materialQuery, { materialQuery = it }, "자재명 / 번호 / 바코드") }
-                val materials = ws.materials.filter { it.usage > 0 || it.inbound > 0 || it.scrap > 0 }
+                val materials = ws.materials.filter { it.usage > 0 || it.inbound > 0 || it.made > 0 || it.scrap > 0 }
                     .filter { ItemMatch.matches(it.codeNo, it.name, materialQuery, it.barcode) }
                 if (materials.isEmpty()) {
                     item { Text("찾는 자재가 없습니다.", style = MaterialTheme.typography.bodyMedium) }
@@ -175,6 +176,7 @@ fun ReportScreen(
                         Text("NO.${m.codeNo}  ${m.name}", style = MaterialTheme.typography.titleMedium)
                         KeyValue("사용량", "${formatQty(m.usage)} ${m.unit}")
                         KeyValue("입고", "${formatQty(m.inbound)} ${m.unit}")
+                        if (m.made > 0) KeyValue("자체생산 입고", "${formatQty(m.made)} ${m.unit}")
                         KeyValue("현재고", "${formatQty(m.current)} ${m.unit}")
                         KeyValue("계획 필요수량", "${formatQty(m.planNeed)} ${m.unit}")
                         KeyValue("사용금액", "${formatMoney(m.usageAmount)}원")

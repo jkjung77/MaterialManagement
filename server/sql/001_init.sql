@@ -73,6 +73,8 @@ CREATE TABLE products (
     barcode         TEXT NOT NULL DEFAULT '',
     sell_price      DOUBLE PRECISION NOT NULL DEFAULT 0,
     safety_stock    INT NOT NULL DEFAULT 0,
+    made_material_id BIGINT NOT NULL DEFAULT 0,
+    made_from       TEXT NOT NULL DEFAULT '',
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at      BIGINT NOT NULL,
     UNIQUE (workspace_id, code_no)

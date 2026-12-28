@@ -111,7 +111,7 @@ fun ProductListScreen(
                     title = "NO.${p.codeNo}  ${p.name}",
                     subtitle = listOfNotNull(
                         "이달 ${formatInt(p.produced)} / 계획 ${formatInt(p.monthPlan)}",
-                        "사내 ${formatInt(p.inhouse)} · 서열 ${formatInt(p.sequence)}",
+                        if (p.madeMaterialId != 0L) "생산하면 자재로 입고" else "사내 ${formatInt(p.inhouse)} · 서열 ${formatInt(p.sequence)}",
                         "자재비 ${formatMoney(p.materialCost)}원 · ${formatPct(p.materialRatio)}"
                     ).joinToString(" · "),
                     onClick = { onOpen(p.id) },
@@ -179,6 +179,8 @@ fun ProductDetailScreen(
                 }
             }
             item { PrimaryButton("생산실적 입력", onClick = onProduction) }
+            item { SectionTitle("부품자재로 쓰기") }
+            item { MadeMaterialCard(state, vm, p, guard) }
             item { SectionTitle("투입자재 BOM (${p.bom.size}/30)") }
             if (p.bom.isEmpty()) {
                 item {
@@ -262,6 +264,7 @@ fun ProductEditScreen(
         }
     }
     val scope = rememberCoroutineScope()
+    var asMaterial by remember { mutableStateOf(false) }
     val guard = rememberMastersGuard(state, vm)
     val form = listOf(name, barcode, price, plan, safety, opening) + bom.map { "${it.materialId}:${it.us}" }
     val first = remember { form }
@@ -337,6 +340,18 @@ fun ProductEditScreen(
                     },
                     onError = { vm.show(it) }
                 )
+            }
+            if (existing == null && !state.closed) {
+                item {
+                    AppCard {
+                        SwitchRow("자재로도 등록", asMaterial) { asMaterial = it }
+                        Text(
+                            "생산해서 다른 단품의 부품자재로 쓸 때 켭니다. 같은 이름의 자재가 새로 생기고, 생산실적과 시작재고가 그 자재로 들어갑니다. 이미 자재가 있으면 끄고 저장한 뒤 단품 상세에서 연결하세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
             item { SectionTitle("투입자재 (최대 30)") }
             items(bom.size, key = { index -> bom[index].uid }) { index ->
@@ -420,7 +435,8 @@ fun ProductEditScreen(
                                 lines,
                                 parseNumber(plan)?.toInt() ?: if (existing != null) 0 else null,
                                 photo = ItemPhotoEdit("product", existing?.codeNo, no, pendingPhoto, photoRemoved),
-                                opening = parseNumber(opening)?.toInt() ?: if (existing != null) 0 else null
+                                opening = parseNumber(opening)?.toInt() ?: if (existing != null) 0 else null,
+                                asMaterial = asMaterial && existing == null
                             ) { ok -> if (ok) onBack() else saving = false }
                         }
                     }

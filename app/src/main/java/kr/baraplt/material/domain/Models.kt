@@ -73,10 +73,13 @@ data class MaterialSnapshot(
     val usage: Double,
     val purchaseAmount: Double,
     val scrapCost: Double,
-    val planNeed: Double = 0.0
+    val planNeed: Double = 0.0,
+    /** 연결된 단품을 생산해서 들어온 수량. 산 것이 아니라 입고금액에는 넣지 않는다. */
+    val made: Double = 0.0,
+    val makers: List<String> = emptyList()
 ) {
     val current: Double
-        get() = opening + inbound - outbound - scrap + adjust - usage
+        get() = opening + inbound + made - outbound - scrap + adjust - usage
 
     val usageAmount: Double
         get() = usage * unitPrice
@@ -145,23 +148,28 @@ data class ProductSnapshot(
     val sequenceScrap: Int = 0,
     val places: List<PlaceStockLine> = emptyList(),
     val foldedFinished: Int = 0,
-    val released: Int = 0
+    val released: Int = 0,
+    val madeMaterialId: Long = 0,
+    val madeFrom: String = "",
+    /** 이달 생산 가운데 자재로 들어간 수량. 단품 재고와 생산금액에서는 뺀다. */
+    val toMaterial: Int = 0
 ) {
+    private val kept: Int get() = produced - toMaterial
     private val split: ProductStockSplit
         get() = if (places.isEmpty()) {
             StockCalculator.splitProductStock(
-                opening, produced, shipped, sequenceOpening, consumed, sequenceScrap
+                opening, kept, shipped, sequenceOpening, consumed, sequenceScrap
             )
         } else {
             ProductStockSplit(
-                opening + produced - shipped + released - foldedFinished,
+                opening + kept - shipped + released - foldedFinished,
                 places.sumOf { it.current }
             )
         }
     val inhouse: Int get() = split.inhouse
     val sequence: Int get() = split.sequence
     val current: Int get() = split.total
-    val stockLow: Boolean get() = safetyStock > 0 && inhouse <= safetyStock
+    val stockLow: Boolean get() = madeMaterialId == 0L && safetyStock > 0 && inhouse <= safetyStock
     val sequenceLow: Boolean
         get() = if (places.isEmpty()) {
             safetyStock > 0 && sequence <= safetyStock && (sequenceOpening > 0 || shipped > 0)
@@ -176,7 +184,8 @@ data class ProductSnapshot(
     val materialCost: Double get() = bom.sumOf { it.lineCost }
     val materialRatio: Double get() = if (sellPrice <= 0) 0.0 else materialCost / sellPrice
     val usageAmount: Double get() = materialCost * produced
-    val salesAmount: Double get() = sellPrice * produced
+    val soldUsageAmount: Double get() = materialCost * kept
+    val salesAmount: Double get() = sellPrice * kept
     val stockAmount: Double get() = sellPrice * current
     val finishedRefLabel: String
         get() = if (finishedRefQty <= 0) "" else {
@@ -241,5 +250,6 @@ data class RequiredMaterial(
     val current: Double,
     val required: Double,
     val shortage: Double,
-    val leadTimeDays: Int
+    val leadTimeDays: Int,
+    val selfMade: Boolean = false
 )

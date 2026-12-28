@@ -636,6 +636,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         photo: ItemPhotoEdit? = null,
         opening: Int? = null,
         sequenceOpening: Int? = null,
+        asMaterial: Boolean = false,
         onDone: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -656,6 +657,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val state = uiState.value
+            val made = state.workspace?.products?.firstOrNull { it.id == item.id }?.madeMaterialId ?: 0L
+            if (made != 0L && bom.any { it.materialId == made }) {
+                show("이 단품을 생산하면 입고되는 자재는 투입자재에 넣을 수 없습니다")
+                onDone(false)
+                return@launch
+            }
+            var linkErr: String? = null
             val saved = runCatching {
                 LocalWrites.run {
                     val now = if (item.id == 0L) 0L else productIdNow(item.id) ?: return@run false
@@ -670,6 +678,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 opening ?: state.workspace?.products?.firstOrNull { it.id == item.id }?.opening ?: 0,
                                 sequenceOpening
                             )
+                        }
+                        if (asMaterial) {
+                            val prices = state.workspace?.materials.orEmpty().associate { it.id to it.unitPrice }
+                            val draft = MaterialEntity(
+                                codeNo = 0,
+                                name = item.name,
+                                unit = "ea",
+                                unitPrice = bom.sumOf { it.usQty * (prices[it.materialId] ?: 0.0) },
+                                safetyStock = item.safetyStock.toDouble()
+                            )
+                            linkErr = repo.linkMadeMaterial(id, null, draft, "${state.month.value}-01", moveOpening = true)
                         }
                     }
                     settings.markMastersDirty()
@@ -686,9 +705,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (photo != null) applyItemPhoto(photo)
-            show("단품을 저장했습니다")
+            show(
+                when {
+                    linkErr != null -> "단품은 저장했지만 자재로 등록하지 못했습니다. $linkErr"
+                    asMaterial && !state.closed -> "단품을 저장하고 자재로도 등록했습니다"
+                    else -> "단품을 저장했습니다"
+                }
+            )
             onDone(true)
             syncAfterChange()
+        }
+    }
+
+    /** 단품을 생산하면 자재로 들어가게 한다. [materialId]가 없으면 [draft]로 자재를 새로 만든다. */
+    fun linkMadeMaterial(
+        productId: Long,
+        materialId: Long?,
+        draft: MaterialEntity?,
+        from: String,
+        moveOpening: Boolean,
+        onDone: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val state = uiState.value
+            val err = when {
+                !state.canEditMasters -> NO_MASTERS
+                state.closed -> "마감된 달은 바꿀 수 없습니다"
+                !isInMonth(from, state.month) -> "입고 시작일은 ${state.month.display()} 안의 날짜로 고르세요"
+                else -> LocalWrites.run {
+                    val now = productIdNow(productId) ?: return@run GONE
+                    val target = if (materialId == null) null else materialIdNow(materialId) ?: return@run GONE
+                    repo.linkMadeMaterial(now, target, draft, from, moveOpening).also {
+                        if (it == null) settings.markMastersDirty()
+                    }
+                }
+            }
+            show(err ?: "자재로 등록했습니다. 생산실적을 넣으면 자재로 입고됩니다")
+            onDone(err == null)
+            if (err == null) syncAfterChange()
+        }
+    }
+
+    fun unlinkMadeMaterial(productId: Long) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.canEditMasters || state.closed) {
+                show(if (state.closed) "마감된 달은 바꿀 수 없습니다" else NO_MASTERS)
+                return@launch
+            }
+            val done = LocalWrites.run {
+                val now = productIdNow(productId) ?: return@run false
+                repo.unlinkMadeMaterial(now)
+                settings.markMastersDirty()
+                true
+            }
+            show(if (done) "자재 연결을 끊었습니다" else GONE)
+            if (done) syncAfterChange()
         }
     }
 
@@ -746,6 +818,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (support.size > 30) {
                 show("단품지원은 30개까지입니다")
+                onDone(false)
+                return@launch
+            }
+            val used = lines.map { it.first } + support.map { it.first }
+            val part = uiState.value.workspace?.products?.firstOrNull { it.id in used && it.madeMaterialId != 0L }
+            if (part != null) {
+                show("「${part.name}」 단품은 생산하면 자재로 들어가서 완제품에 넣을 수 없습니다. 복사해서 완제품용 단품을 따로 만드세요")
                 onDone(false)
                 return@launch
             }
@@ -918,6 +997,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val date = "%s-%02d".format(state.month.value, day)
             val product = state.workspace?.products?.firstOrNull { it.id == productId }
             val place = state.workspace?.sequencePlaces?.firstOrNull { it.id == placeId }
+            if (product != null && product.madeMaterialId != 0L) {
+                val before = state.workspace?.sequenceDays
+                    ?.firstOrNull { it.placeId == placeId && it.productId == productId && it.workDate == date }?.inbound ?: 0
+                if (inbound > before && inbound - before > product.inhouse) {
+                    show("생산하면 자재로 들어가는 단품입니다. 단품 사내 재고가 ${product.inhouse}개라 출고할 수 없습니다")
+                    return@launch
+                }
+            }
             val saved = LocalWrites.run {
                 val placeNow = placeIdNow(placeId) ?: return@run false
                 val productNow = productIdNow(productId) ?: return@run false
@@ -1162,7 +1249,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 show(GONE)
                 return@launch
             }
-            show(if (defect > 0) "생산 $qty, 불량 ${defect}을(를) 저장했습니다" else "생산실적을 저장했습니다")
+            val into = state.workspace?.materials?.firstOrNull { it.id == product?.madeMaterialId }
+                ?.takeIf { date >= product?.madeFrom.orEmpty() }
+            show(
+                when {
+                    defect > 0 -> "생산 $qty, 불량 ${defect}을(를) 저장했습니다"
+                    into != null && qty > 0 -> "생산실적을 저장했습니다. 자재 NO.${into.codeNo}에 ${qty}개 입고됩니다"
+                    else -> "생산실적을 저장했습니다"
+                }
+            )
             syncAfterChange()
         }
     }

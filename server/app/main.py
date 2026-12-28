@@ -51,6 +51,8 @@ async def lifespan(app: FastAPI):
         await conn.execute("ALTER TABLE finished_goods ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS screen_labels TEXT NOT NULL DEFAULT '{}'")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS safety_stock INT NOT NULL DEFAULT 0")
+        await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS made_material_id BIGINT NOT NULL DEFAULT 0")
+        await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS made_from TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS qty INT NOT NULL DEFAULT 1")
         await conn.execute("ALTER TABLE finished_composition ADD COLUMN IF NOT EXISTS place_id BIGINT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS manager_password_hash TEXT")
@@ -371,6 +373,24 @@ async def is_closed(pool, workspace_id: int, year_month: str) -> bool:
     return row is not None
 
 
+async def made_into_materials(pool, workspace_id: int, start: date, end: date) -> dict[int, tuple[int, int]]:
+    """자재로 쓰는 단품의 생산. {단품 id: (자재 id, 자재로 들어간 수량)}"""
+    return {
+        r["id"]: (r["made_material_id"], int(r["qty"] or 0))
+        for r in await pool.fetch(
+            "SELECT p.id, p.made_material_id, SUM(d.qty)::int AS qty FROM products p "
+            "JOIN materials m ON m.id = p.made_material_id AND m.workspace_id = p.workspace_id AND m.is_active "
+            "JOIN daily_production d ON d.product_id = p.id AND d.workspace_id = p.workspace_id "
+            "WHERE p.workspace_id = $1 AND p.is_active AND p.made_from <> '' "
+            "AND d.work_date >= $2 AND d.work_date < $3 AND to_char(d.work_date, 'YYYY-MM-DD') >= p.made_from "
+            "GROUP BY p.id, p.made_material_id",
+            workspace_id,
+            start,
+            end,
+        )
+    }
+
+
 async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int, dict[str, Any]]:
     start, end = month_range(year_month)
     products = await pool.fetch(
@@ -394,6 +414,9 @@ async def product_currents(pool, workspace_id: int, year_month: str) -> dict[int
             end,
         )
     }
+    # 자재로 들어간 생산은 자재 재고에 있다. 단품 재고에 또 두면 두 번 세게 된다.
+    for pid, (_, qty) in (await made_into_materials(pool, workspace_id, start, end)).items():
+        made[pid] = made.get(pid, 0) - qty
     places = await pool.fetch(
         "SELECT id, name FROM sequence_places WHERE workspace_id = $1 AND is_active = TRUE "
         "ORDER BY sort_order, name",
@@ -541,6 +564,9 @@ async def material_currents(pool, workspace_id: int, year_month: str) -> dict[in
     for row in bom_rows:
         boms.setdefault(row["product_id"], []).append((row["material_id"], float(row["us_qty"])))
     usage = explode_usage({r["product_id"]: r["qty"] for r in productions}, boms)
+    made: dict[int, int] = {}
+    for mid, qty in (await made_into_materials(pool, workspace_id, start, end)).values():
+        made[mid] = made.get(mid, 0) + qty
     out: dict[int, dict[str, Any]] = {}
     for m in materials:
         inbound = outbound = scrap = adjust = 0.0
@@ -561,11 +587,12 @@ async def material_currents(pool, workspace_id: int, year_month: str) -> dict[in
                 adjust += qty
         used = usage.get(m["id"], 0.0)
         opening = float(openings.get(m["id"], 0.0))
-        current = current_stock(opening, inbound, outbound, scrap, adjust, used)
+        current = current_stock(opening, inbound, outbound, scrap, adjust, used) + made.get(m["id"], 0)
         out[m["id"]] = {
             "row": m,
             "opening": opening,
             "inbound": inbound,
+            "made": made.get(m["id"], 0),
             "outbound": outbound,
             "scrap": scrap,
             "adjust": adjust,
@@ -1467,7 +1494,7 @@ async def import_backup(request: Request):
             await conn.execute("DELETE FROM products WHERE workspace_id = $1", wid)
             await conn.execute("DELETE FROM materials WHERE workspace_id = $1", wid)
             mat_map = await _insert_materials(conn, wid, bundle.get("materials") or [])
-            prod_map = await _insert_products(conn, wid, bundle.get("products") or [])
+            prod_map = await _insert_products(conn, wid, bundle.get("products") or [], mat_map)
             fin_map = await _insert_finished(conn, wid, bundle.get("finished") or [])
             await _insert_openings(conn, wid, bundle.get("openings") or [], mat_map)
             await _insert_movements(conn, wid, user, bundle.get("movements") or [], mat_map)
@@ -1672,6 +1699,7 @@ async def report(year_month: str, request: Request):
         )
     }
     produced = {r["product_id"]: r["qty"] for r in production}
+    made = await made_into_materials(pool, user["workspace_id"], start, end)
     price_by_mat = {mid: float(s["row"]["unit_price"]) for mid, s in currents.items()}
     boms: dict[int, list[tuple[int, float]]] = {}
     for row in bom_rows:
@@ -1684,10 +1712,12 @@ async def report(year_month: str, request: Request):
         material_cost = sum(us * price_by_mat.get(mid, 0.0) for mid, us in lines)
         qty = produced.get(p["id"], 0)
         sell = float(p["sell_price"])
-        p_sales = qty * sell
+        # 자재로 들어간 생산은 그 자재를 쓰는 단품에서 한 번만 센다.
+        own = qty - made.get(p["id"], (0, 0))[1]
+        p_sales = own * sell
         p_usage = qty * material_cost
         sales += p_sales
-        usage_amt += p_usage
+        usage_amt += own * material_cost
         produced_qty += qty
         ratio = 0.0 if sell <= 0 else material_cost / sell
         product_out.append(
@@ -1720,6 +1750,7 @@ async def report(year_month: str, request: Request):
                 "codeNo": m["code_no"],
                 "opening": s["opening"],
                 "inbound": s["inbound"],
+                "made": s["made"],
                 "outbound": s["outbound"],
                 "scrap": s["scrap"],
                 "adjust": s["adjust"],
@@ -1828,6 +1859,8 @@ def _product(r) -> dict[str, Any]:
         "isActive": r["is_active"],
         "updatedAt": r["updated_at"],
         "safetyStock": int(r["safety_stock"] or 0),
+        "madeMaterialId": int(r["made_material_id"] or 0),
+        "madeFrom": r["made_from"] or "",
     }
 
 
@@ -1877,6 +1910,14 @@ async def _delete_material(conn, user, item) -> dict[str, Any]:
         wid,
         mid,
     )
+    maker = await conn.fetchval(
+        "SELECT code_no FROM products WHERE workspace_id = $1 AND made_material_id = $2 ORDER BY code_no LIMIT 1",
+        wid,
+        mid,
+    )
+    if maker:
+        return {"code": "IN_USE", "kind": "material", "codeNo": code,
+                "message": f"자재 NO.{code}는 단품 NO.{maker} 생산과 연결되어 있어 지우지 않았습니다"}
     if moves:
         return {"code": "IN_USE", "kind": "material", "codeNo": code,
                 "message": f"자재 NO.{code}는 입출고 이력이 있어 지우지 않았습니다"}
@@ -2811,13 +2852,17 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
         if code_no <= 0:
             continue
         safety = int(item["safetyStock"]) if item.get("safetyStock") is not None else None
+        made_material, made_from = _made_link(item, mat_map)
         row = await conn.fetchrow(
-            "INSERT INTO products (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode, safety_stock) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8::int, 0)) "
+            "INSERT INTO products (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode, safety_stock, "
+            "made_material_id, made_from) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8::int, 0),COALESCE($9::bigint, 0),COALESCE($10::text, '')) "
             "ON CONFLICT (workspace_id, code_no) DO UPDATE SET "
             "name = EXCLUDED.name, sell_price = EXCLUDED.sell_price, "
             "is_active = EXCLUDED.is_active, updated_at = EXCLUDED.updated_at, barcode = EXCLUDED.barcode, "
-            "safety_stock = COALESCE($8::int, products.safety_stock) RETURNING id",
+            "safety_stock = COALESCE($8::int, products.safety_stock), "
+            "made_material_id = COALESCE($9::bigint, products.made_material_id), "
+            "made_from = COALESCE($10::text, products.made_from) RETURNING id",
             wid,
             code_no,
             str(item.get("name") or ""),
@@ -2826,6 +2871,8 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
             int(item.get("updatedAt") or now_ms()),
             str(item.get("barcode") or ""),
             safety,
+            made_material,
+            made_from,
         )
         old = _id(item)
         if old:
@@ -2891,6 +2938,20 @@ def _id(item, key="id") -> int | None:
     return int(raw)
 
 
+def _made_link(item, mat_map) -> tuple[int | None, str | None]:
+    """단품을 생산하면 들어갈 자재. 예전 앱은 이 값을 모르고 보내므로, 없으면 (None, None)으로 서버 값을 지킨다."""
+    if "madeMaterialId" not in item:
+        return None, None
+    old = _id(item, "madeMaterialId")
+    if old is None:
+        return 0, ""
+    mid = mat_map.get(old)
+    since = str(item.get("madeFrom") or "")
+    if mid is None or not valid_date(since):
+        return None, None
+    return mid, since
+
+
 async def _insert_materials(conn, wid, items):
     mapping = {}
     for item in items:
@@ -2917,13 +2978,15 @@ async def _insert_materials(conn, wid, items):
     return mapping
 
 
-async def _insert_products(conn, wid, items):
+async def _insert_products(conn, wid, items, mat_map):
     mapping = {}
     for item in items:
         old = _id(item)
+        made_material, made_from = _made_link(item, mat_map)
         row = await conn.fetchrow(
-            "INSERT INTO products (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode, safety_stock) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+            "INSERT INTO products (workspace_id, code_no, name, sell_price, is_active, updated_at, barcode, safety_stock, "
+            "made_material_id, made_from) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
             wid,
             int(item.get("codeNo") or 0),
             str(item.get("name") or ""),
@@ -2932,6 +2995,8 @@ async def _insert_products(conn, wid, items):
             int(item.get("updatedAt") or now_ms()),
             str(item.get("barcode") or ""),
             int(item.get("safetyStock") or 0),
+            made_material or 0,
+            made_from or "",
         )
         if old:
             mapping[old] = row["id"]

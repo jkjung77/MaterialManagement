@@ -104,7 +104,9 @@ object StockCalculator {
         finishedBom: Map<Long, List<Pair<Long, Int>>>,
         productBoms: Map<Long, List<Pair<Long, Double>>>,
         productShortfalls: Map<Long, Int> = emptyMap(),
-        productPlans: Map<Long, Int> = emptyMap()
+        productPlans: Map<Long, Int> = emptyMap(),
+        makers: Map<Long, Long> = emptyMap(),
+        materialStock: Map<Long, Double> = emptyMap()
     ): Map<Long, Double> {
         val productNeed = productsUsedByFinished(finishedPlans, finishedBom).toMutableMap()
         productPlans.forEach { (productId, qty) ->
@@ -113,6 +115,22 @@ object StockCalculator {
         productShortfalls.forEach { (productId, qty) ->
             if (qty > 0) productNeed[productId] = (productNeed[productId] ?: 0) + qty
         }
-        return explodeUsage(productNeed, productBoms)
+        var need = explodeUsage(productNeed, productBoms)
+        // 직접 만드는 자재가 모자라면 그만큼 더 생산해야 하므로, 만드는 데 드는 자재도 필요수량에 넣는다.
+        repeat(makers.size) {
+            var grew = false
+            makers.entries.groupBy({ it.value }, { it.key }).forEach { (materialId, products) ->
+                val short = kotlin.math.ceil((need[materialId] ?: 0.0) - (materialStock[materialId] ?: 0.0) - 1e-6).toInt()
+                val planned = products.sumOf { productNeed[it] ?: 0 }
+                if (short > planned) {
+                    val first = products.min()
+                    productNeed[first] = (productNeed[first] ?: 0) + short - planned
+                    grew = true
+                }
+            }
+            if (!grew) return need
+            need = explodeUsage(productNeed, productBoms)
+        }
+        return need
     }
 }

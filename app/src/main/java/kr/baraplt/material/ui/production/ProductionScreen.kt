@@ -76,6 +76,7 @@ fun ProductionScreen(
         query = if (hit != null) "" else code
         if (hit != null) productId = hit.id else vm.show("바코드 $code 단품을 찾지 못했습니다")
     }
+    val into = state.workspace?.materials?.firstOrNull { it.id == product?.madeMaterialId }
     val days = state.month.dayCount()
     val guard = rememberMastersGuard(state, vm)
     val listState = rememberLazyListState()
@@ -114,6 +115,13 @@ fun ProductionScreen(
                 AppCard {
                     Text(product.name, style = MaterialTheme.typography.titleLarge)
                     Text("이달 합계 ${formatInt(product.produced)} · 자재투입 ${formatMoney(product.usageAmount)}원", style = MaterialTheme.typography.bodyMedium)
+                    if (into != null) {
+                        Text(
+                            "생산하면 자재로 입고 · NO.${into.codeNo} ${into.name} · ${product.madeFrom}부터 · 이달 ${formatInt(product.toMaterial)} ${into.unit}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     if (state.closed) {
                         Text("이달 생산계획 ${formatInt(product.monthPlan)}", style = MaterialTheme.typography.bodyMedium)

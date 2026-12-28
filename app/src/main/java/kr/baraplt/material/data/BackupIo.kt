@@ -55,7 +55,7 @@ object BackupIo {
         })
         root.put("products", JSONArray().also { arr ->
             bundle.products.forEach {
-                arr.put(JSONObject().put("id", it.id).put("codeNo", it.codeNo).put("name", it.name).put("sellPrice", it.sellPrice).put("isActive", it.isActive).put("updatedAt", it.updatedAt).put("barcode", it.barcode).put("safetyStock", it.safetyStock))
+                arr.put(JSONObject().put("id", it.id).put("codeNo", it.codeNo).put("name", it.name).put("sellPrice", it.sellPrice).put("isActive", it.isActive).put("updatedAt", it.updatedAt).put("barcode", it.barcode).put("safetyStock", it.safetyStock).put("madeMaterialId", it.madeMaterialId).put("madeFrom", it.madeFrom))
             }
         })
         root.put("bom", JSONArray().also { arr ->
@@ -187,7 +187,7 @@ object BackupIo {
                 )
             },
             products = root.optJSONArray("products").orEmpty().map {
-                ProductEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice", 0.0), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"), it.optInt("safetyStock"))
+                ProductEntity(it.optLong("id"), it.optInt("codeNo"), it.optString("name"), it.optDouble("sellPrice", 0.0), it.optBoolean("isActive", true), it.optLong("updatedAt"), it.optString("barcode"), it.optInt("safetyStock"), it.optLong("madeMaterialId"), it.optString("madeFrom"))
             },
             bom = root.optJSONArray("bom").orEmpty().map {
                 ProductBomEntity(it.optLong("id"), it.optLong("productId"), it.optLong("materialId"), it.optDouble("usQty", 0.0), it.optInt("sortOrder"))

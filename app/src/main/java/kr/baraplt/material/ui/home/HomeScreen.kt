@@ -181,7 +181,7 @@ fun HomeScreen(
                     items(need.take(8), key = { "need-${it.materialId}" }) { r ->
                         AppListCard(
                             title = "NO.${r.codeNo}  ${r.name}",
-                            subtitle = "필요 ${formatQty(r.required)} / 현재 ${formatQty(r.current)} · 부족 ${formatQty(r.shortage)} ${r.unit}",
+                            subtitle = "필요 ${formatQty(r.required)} / 현재 ${formatQty(r.current)} · 부족 ${formatQty(r.shortage)} ${r.unit}${if (r.selfMade) " · 자체생산" else ""}",
                             onClick = { onMaterial(r.materialId) }
                         )
                     }

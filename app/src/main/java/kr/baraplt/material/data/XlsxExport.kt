@@ -30,12 +30,12 @@ object XlsxExport {
                         "현재고",
                         listOf(
                             listOf(
-                                "번호", "품명", "단위", "단가", "시작재고", "입고", "반출", "폐기", "조정",
+                                "번호", "품명", "단위", "단가", "시작재고", "입고", "자체생산", "반출", "폐기", "조정",
                                 "생산투입", "현재고", "입고금액", "사용금액", "폐기금액", "상태"
                             )
                         ) + workspace.materials.map { m ->
                             listOf(
-                                m.codeNo, m.name, m.unit, m.unitPrice, m.opening, m.inbound, m.outbound,
+                                m.codeNo, m.name, m.unit, m.unitPrice, m.opening, m.inbound, m.made, m.outbound,
                                 m.scrap, m.adjust, m.usage, m.current, m.purchaseAmount, m.usageAmount,
                                 m.scrapCost, m.status.name
                             )
@@ -115,8 +115,13 @@ object XlsxExport {
             add(
                 XlsxWriter.Sheet(
                     "단품",
-                    listOf(listOf("번호", "단품", "판매단가", "사용")) +
-                        bundle.products.map { listOf(it.codeNo, it.name, it.sellPrice, if (it.isActive) "Y" else "N") }
+                    listOf(listOf("번호", "단품", "판매단가", "사용", "생산하면 입고될 자재", "입고 시작일")) +
+                        bundle.products.map {
+                            listOf(
+                                it.codeNo, it.name, it.sellPrice, if (it.isActive) "Y" else "N",
+                                materialName[it.madeMaterialId].orEmpty(), it.madeFrom
+                            )
+                        }
                 )
             )
             add(
