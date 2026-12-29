@@ -28,6 +28,7 @@ import kr.baraplt.material.data.LocalWrites
 import kr.baraplt.material.data.XlsxExport
 import kr.baraplt.material.data.XlsxReader
 import kr.baraplt.material.domain.BomImport
+import kr.baraplt.material.data.sync.MadeLinkSync
 import kr.baraplt.material.data.sync.PendingAfterImport
 import kr.baraplt.material.data.sync.PendingQueue
 import kr.baraplt.material.data.sync.SyncCoordinator
@@ -689,6 +690,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 safetyStock = item.safetyStock.toDouble()
                             )
                             linkErr = repo.linkMadeMaterial(id, null, draft, "${state.month.value}-01", moveOpening = true)
+                            if (linkErr == null) settings.enqueue(MadeLinkSync.edit(item.codeNo))
                         }
                     }
                     settings.markMastersDirty()
@@ -736,7 +738,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val now = productIdNow(productId) ?: return@run GONE
                     val target = if (materialId == null) null else materialIdNow(materialId) ?: return@run GONE
                     repo.linkMadeMaterial(now, target, draft, from, moveOpening).also {
-                        if (it == null) settings.markMastersDirty()
+                        if (it == null) markLinkEdited(state, productId)
                     }
                 }
             }
@@ -744,6 +746,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onDone(err == null)
             if (err == null) syncAfterChange()
         }
+    }
+
+    private suspend fun markLinkEdited(state: AppUiState, productId: Long) {
+        state.workspace?.products?.firstOrNull { it.id == productId }
+            ?.let { settings.enqueue(MadeLinkSync.edit(it.codeNo)) }
+        settings.markMastersDirty()
     }
 
     fun unlinkMadeMaterial(productId: Long) {
@@ -756,7 +764,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val done = LocalWrites.run {
                 val now = productIdNow(productId) ?: return@run false
                 repo.unlinkMadeMaterial(now)
-                settings.markMastersDirty()
+                markLinkEdited(state, productId)
                 true
             }
             show(if (done) "자재 연결을 끊었습니다" else GONE)
@@ -1388,7 +1396,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val bundle = withContext(Dispatchers.Default) { BackupIo.fromBackup(text) }
                 LocalWrites.run {
+                    val linked = MadeLinkSync.linkedCodes(repo.exportBundle()) + MadeLinkSync.linkedCodes(bundle)
                     repo.restoreBundle(bundle)
+                    linked.forEach { settings.enqueue(MadeLinkSync.edit(it)) }
                     settings.markMastersDirty()
                 }
                 show("백업을 이 폰에만 복원했습니다. 서버에 올리려면 「서버와 맞추기」를 누르세요")

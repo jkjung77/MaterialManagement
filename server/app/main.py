@@ -2859,10 +2859,14 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
             "VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8::int, 0),COALESCE($9::bigint, 0),COALESCE($10::text, '')) "
             "ON CONFLICT (workspace_id, code_no) DO UPDATE SET "
             "name = EXCLUDED.name, sell_price = EXCLUDED.sell_price, "
-            "is_active = EXCLUDED.is_active, updated_at = EXCLUDED.updated_at, barcode = EXCLUDED.barcode, "
+            "is_active = EXCLUDED.is_active, "
+            "updated_at = GREATEST(products.updated_at, EXCLUDED.updated_at), barcode = EXCLUDED.barcode, "
             "safety_stock = COALESCE($8::int, products.safety_stock), "
-            "made_material_id = COALESCE($9::bigint, products.made_material_id), "
-            "made_from = COALESCE($10::text, products.made_from) RETURNING id",
+            # 연결을 아직 못 받은 폰이 예전 값으로 지우지 않게, 직접 고쳤거나 더 새 자료일 때만 바꾼다.
+            "made_material_id = CASE WHEN $11 OR EXCLUDED.updated_at >= products.updated_at "
+            "THEN COALESCE($9::bigint, products.made_material_id) ELSE products.made_material_id END, "
+            "made_from = CASE WHEN $11 OR EXCLUDED.updated_at >= products.updated_at "
+            "THEN COALESCE($10::text, products.made_from) ELSE products.made_from END RETURNING id",
             wid,
             code_no,
             str(item.get("name") or ""),
@@ -2873,6 +2877,7 @@ async def _upsert_masters(conn, wid: int, body: dict[str, Any]) -> dict[str, dic
             safety,
             made_material,
             made_from,
+            bool(item.get("madeLinkEdited")),
         )
         old = _id(item)
         if old:

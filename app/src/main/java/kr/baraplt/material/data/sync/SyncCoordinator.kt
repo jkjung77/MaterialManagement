@@ -249,7 +249,8 @@ class SyncCoordinator(
         var pending: JSONArray,
         var notice: String = "",
         var sent: Boolean = false,
-        var restore: Boolean = false
+        var restore: Boolean = false,
+        var links: List<JSONObject> = emptyList()
     ) {
         fun items(): List<JSONObject> = (0 until pending.length()).mapNotNull { pending.optJSONObject(it) }
 
@@ -306,7 +307,10 @@ class SyncCoordinator(
         out.sent = true
         // 서버 쪽 수정 시간이 먼저 끝났으면 기초정보만 빠지고 성공한다. 그때는 다시 보낼 것으로 남긴다.
         val mastersApplied = includeMasters && data.optBoolean("mastersApplied", true)
-        if (mastersApplied) settings.clearMastersDirty(dirtyStamp)
+        if (mastersApplied) {
+            settings.clearMastersDirty(dirtyStamp)
+            out.links = MadeLinkSync.edits(out.pending)
+        }
         val rejected = (data.optJSONArray("rejected") ?: JSONArray()).toObjList()
         // 이 폰에만 있는 자재일 수 있으므로, 기초정보를 다 올린 뒤에도 없다고 할 때만 뺀다.
         val mastersSent = mastersApplied || dirtyStamp == 0L || discardLockedMasters
@@ -385,6 +389,8 @@ class SyncCoordinator(
         )
         sendExtras(out, out.items().filter { it.optString("kind") in EXTRA_KINDS })
         if (out.sent) snap = snapshot(month)
+        val linksKnown = MadeLinkSync.known(snap)
+        if (linksKnown) commit(out, out.links.fold(out.pending) { left, item -> PendingQueue.without(left, item) })
 
         if (SyncPolicy.keepLocalMasters(materialCount(snap), db().exportBundle().materials.size)) {
             stop(
@@ -406,19 +412,35 @@ class SyncCoordinator(
             val changed = PendingQueue.hasNew(out.pending, settings.pendingItems()) ||
                 settings.mastersDirtyAt() != lockedStamp
             if (!changed) {
-                restoreSnapshot(PendingAfterImport.stripOrphans(snap))
                 if (lockedStamp > 0L) {
                     settings.clearMastersDirty(lockedStamp)
-                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT)) }
+                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT, MadeLinkSync.KIND)) }
+                } else if (!linksKnown) {
+                    holdLinks()
                 }
+                restoreSnapshot(PendingAfterImport.stripOrphans(snap))
             }
             !changed
         }
         if (!restored) return null
+        if (linksKnown && mastersOpen && MadeLinkSync.edits(settings.pendingItems()).isNotEmpty()) {
+            // 서버가 이제 연결을 받는다. 방금 받은 최신 기초정보에 얹어 다시 보낸다.
+            settings.markMastersDirty()
+            return null
+        }
         if (lockedStamp > 0L) out.warn("올릴 권한이 없는 기초정보 수정은 서버 값으로 바꿨습니다")
         settings.setLastSync(System.currentTimeMillis())
         val text = if (out.notice.isBlank()) SYNCED else "$SYNCED. ${out.notice}"
         return SyncOutcome(withPhotos(text), attention = out.notice.isNotBlank(), synced = true)
+    }
+
+    /** 연결을 모르는 서버와 맞출 때, 이 폰의 연결을 나중에 보낼 것으로 남긴다. */
+    private suspend fun holdLinks() {
+        val linked = MadeLinkSync.linkedCodes(db().exportBundle())
+        settings.editPending { pending ->
+            (linked - MadeLinkSync.codes(pending)).forEach { pending.put(MadeLinkSync.edit(it)) }
+            pending
+        }
     }
 
     /** 서버가 비어 있을 때만 이 폰 자료를 통째로 올린다. 실패하면 멈춘다. */
@@ -433,7 +455,7 @@ class SyncCoordinator(
         val result = send { api.importBundle(it, JSONObject(BackupIo.toJson(bundle))) }
         if (result is ApiResult.Err) stop(result)
         settings.clearMastersDirty(stamp)
-        commit(out, JSONArray())
+        commit(out, JSONArray(MadeLinkSync.edits(out.pending)))
         return true
     }
 
@@ -600,6 +622,7 @@ class SyncCoordinator(
         }
         db().restoreBundle(
             incoming.copy(
+                products = MadeLinkSync.keep(before, incoming, MadeLinkSync.codes(settings.pendingItems())),
                 openings = MonthCarry.keepOtherMonths(incoming.openings, before.openings) { it.yearMonth },
                 productOpenings = MonthCarry.keepOtherMonths(incoming.productOpenings, before.productOpenings) { it.yearMonth },
                 sequencePlaces = places,
@@ -656,6 +679,7 @@ class SyncCoordinator(
         val json = JSONObject(BackupIo.toJson(local))
         if (includeMasters) {
             MASTER_KEYS.forEach { body.put(it, json.optJSONArray(it) ?: JSONArray()) }
+            MadeLinkSync.stamp(body.getJSONArray("products"), MadeLinkSync.codes(pending))
             val edits = items.filter { it.optString("kind") == PLACE_EDIT }
             if (edits.isNotEmpty()) body.put("sequencePlaceEdits", JSONArray(edits))
             if (local.sequencePlaces.isNotEmpty()) {
