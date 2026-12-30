@@ -30,3 +30,4 @@ out/
 /server/.env
 .vscode/
 /gradle/gradle-daemon-jvm.properties
+__pycache__/
