@@ -1,9 +1,11 @@
+import hashlib
 import json
 import os
 import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -233,7 +235,21 @@ async def lifespan(app: FastAPI):
     await app.state.pool.close()
 
 
-app = FastAPI(title="자재관리", lifespan=lifespan)
+# 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
+VERSION = "1.1.54"
+
+
+def _build_id() -> str:
+    """돌고 있는 코드의 지문. 버전 번호를 안 올렸어도 배포가 바뀌었는지 알 수 있다."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:8]
+
+
+BUILD = _build_id()
+
+app = FastAPI(title="자재관리", version=VERSION, lifespan=lifespan)
 
 
 def ok(data: Any = None, extra: dict | None = None, status: int = 200) -> JSONResponse:
@@ -609,7 +625,7 @@ async def material_currents(pool, workspace_id: int, year_month: str) -> dict[in
 @app.get("/health")
 @app.get("/api/v1/health")
 async def health():
-    return {"ok": True, "service": "material", "serverTime": now_ms()}
+    return {"ok": True, "service": "material", "version": VERSION, "build": BUILD, "serverTime": now_ms()}
 
 
 APP_ADS_TXT = "google.com, pub-8340517961568043, DIRECT, f08c47fec0942fa0\n"
