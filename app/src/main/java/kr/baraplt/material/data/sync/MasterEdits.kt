@@ -6,6 +6,7 @@ import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.repo.BackupBundle
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * 기초정보는 고친 항목의 고친 칸만 서버에 보낸다.
@@ -123,6 +124,24 @@ object MasterEdits {
     fun serverNo(pending: JSONArray, target: String, codeNo: Int): Int =
         rows(pending, target, codeNo).map { it.optInt("from") }.firstOrNull { it > 0 } ?: codeNo
 
+    /** 아직 서버에 올리지 않은 새 항목의 표시. 이미 올린 항목이면 빈 글자다. */
+    fun newUid(pending: JSONArray, target: String, codeNo: Int): String =
+        rows(pending, target, codeNo).firstOrNull { it.optBoolean("new") }?.optString("uid").orEmpty()
+
+    /** 서버가 폰이 보낸 것과 다르게 정한 번호. 종류별로 폰의 번호 → 서버의 번호. */
+    fun numbers(reply: JSONArray?): Map<String, Map<Int, Int>> {
+        val rows = (0 until (reply?.length() ?: 0)).mapNotNull { reply?.optJSONObject(it) }
+        return rows.filter { it.optInt("from") > 0 && it.optInt("to") > 0 }
+            .groupBy { it.optString("target") }
+            .mapValues { (_, mine) -> mine.associate { it.optInt("from") to it.optInt("to") } }
+    }
+
+    /** 보내는 사이 이 폰에서 새로 만든 항목이 서버가 정한 번호를 쓰고 있으면, 그 항목을 뒤 번호로 비켜 준다. */
+    fun makeRoom(numbers: Map<Int, Int>, local: Set<Int>): Map<Int, Int> {
+        var last = (local + numbers.values).maxOrNull() ?: 0
+        return numbers + numbers.values.filter { it in local && it !in numbers.keys }.associateWith { ++last }
+    }
+
     private fun isNew(pending: JSONArray, target: String, codeNo: Int) =
         rows(pending, target, codeNo).any { it.optBoolean("new") }
 
@@ -239,7 +258,8 @@ object MasterEdits {
         val moved = oldNo != null && oldNo != codeNo
         if (names.isEmpty() && !moved) return null
         return JSONObject().put("kind", KIND).put("target", target).put("codeNo", codeNo).put("fields", JSONArray(names)).also {
-            if (was == null) it.put("new", true)
+            // 두 폰이 같은 번호로 만들어도 서버가 다른 항목인 것을 알 수 있게 표시를 붙인다.
+            if (was == null) it.put("new", true).put("uid", UUID.randomUUID().toString())
             if (moved) it.put("from", oldNo)
         }
     }
@@ -260,10 +280,11 @@ object MasterEdits {
     }
 
     private fun send(id: Long, codeNo: Int, values: Map<String, Any>, marks: List<JSONObject>, extra: List<String>): JSONObject {
-        val isNew = marks.any { it.optBoolean("new") }
+        val made = marks.firstOrNull { it.optBoolean("new") }
+        val isNew = made != null
         val wanted = marks.flatMap(::names).toSet() + extra
         val out = JSONObject().put("id", id).put("codeNo", codeNo)
-        if (isNew) out.put("new", true)
+        if (made != null) out.put("new", true).put("uid", made.optString("uid"))
         values.forEach { (key, value) -> if (isNew || key in wanted) out.put(key, value) }
         return out
     }

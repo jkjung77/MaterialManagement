@@ -26,6 +26,7 @@ import kr.baraplt.material.data.entity.ProductBomEntity
 import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.entity.ProductPlanEntity
 import kr.baraplt.material.data.entity.StockMovementEntity
+import kr.baraplt.material.data.sync.MasterEdits
 import kr.baraplt.material.domain.CodeNo
 import kr.baraplt.material.domain.BomImport
 import kr.baraplt.material.domain.BomLine
@@ -820,6 +821,18 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     /** 한 번에 바꿔서, 도중에 목록이 비었다가 다시 차며 스크롤이 맨 위로 가는 일이 없게 한다. */
+    /** 서버가 정한 번호로 바꾼다. 번호는 겹칠 수 없어 음수로 옮겼다가 되돌린다. */
+    suspend fun renumber(target: String, numbers: Map<Int, Int>) = db.withTransaction {
+        for (sign in listOf(-1, 1)) {
+            fun next(codeNo: Int): Int? = if (sign < 0) numbers[codeNo]?.unaryMinus() else (-codeNo).takeIf { codeNo < 0 }
+            when (target) {
+                MasterEdits.MATERIAL -> db.materials().getAll().forEach { row -> next(row.codeNo)?.let { db.materials().update(row.copy(codeNo = it)) } }
+                MasterEdits.PRODUCT -> db.products().getAll().forEach { row -> next(row.codeNo)?.let { db.products().update(row.copy(codeNo = it)) } }
+                MasterEdits.FINISHED -> db.finished().getAll().forEach { row -> next(row.codeNo)?.let { db.finished().update(row.copy(codeNo = it)) } }
+            }
+        }
+    }
+
     suspend fun restoreBundle(bundle: BackupBundle) = withContext(Dispatchers.IO) {
         db.withTransaction {
             val sql = db.openHelper.writableDatabase

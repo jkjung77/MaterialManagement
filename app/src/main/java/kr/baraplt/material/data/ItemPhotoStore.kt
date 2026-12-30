@@ -56,6 +56,23 @@ class ItemPhotoStore(private val root: File) {
         }
     }
 
+    /** 이 폰의 사진만 잊는다. 삭제 표시를 남기지 않으므로 서버에 있는 다른 항목의 사진은 지우지 않는다. */
+    fun forget(kind: String, codeNo: Int) {
+        synchronized(lock) {
+            imageFile(kind, codeNo).delete()
+            writeIndex(readIndex().filterNot { it.kind == kind && it.codeNo == codeNo })
+        }
+    }
+
+    /** 서버가 정한 번호로 사진을 옮긴다. 원래 번호는 다른 항목이 쓰므로 삭제 표시를 남기지 않는다. */
+    fun renumber(kind: String, numbers: Map<Int, Int>) {
+        synchronized(lock) {
+            val held = numbers.mapNotNull { (from, to) -> read(kind, from)?.let { to to it } }
+            numbers.keys.forEach { forget(kind, it) }
+            held.forEach { (to, jpeg) -> saveJpeg(kind, to, jpeg) }
+        }
+    }
+
     private fun put(stamp: PhotoStamp) {
         val next = readIndex().filterNot { it.kind == stamp.kind && it.codeNo == stamp.codeNo } + stamp
         writeIndex(next)

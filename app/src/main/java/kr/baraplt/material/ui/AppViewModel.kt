@@ -620,11 +620,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val mat = uiState.value.workspace?.materials?.firstOrNull { it.id == id }
+            var unsent = false
             val err = LocalWrites.run {
                 val now = materialIdNow(id) ?: return@run GONE
                 repo.deleteMaterial(now).also {
                     if (it == null) {
-                        settings.enqueue(SyncCoordinator.deleteMaterial(now, dropWaiting(MasterEdits.MATERIAL, mat?.codeNo ?: 0)))
+                        val (no, uid) = dropWaiting(MasterEdits.MATERIAL, mat?.codeNo ?: 0)
+                        settings.enqueue(SyncCoordinator.deleteMaterial(now, no, uid))
+                        unsent = uid.isNotEmpty()
                     }
                 }
             }
@@ -634,8 +637,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (mat != null && mat.codeNo in 1..CodeNo.MAX) {
-                withContext(Dispatchers.IO) { app.container.photos().tombstone("material", mat.codeNo) }
-                photoEpoch.value = photoEpoch.value + 1
+                dropPhoto("material", mat.codeNo, unsent)
             }
             show("자재를 삭제했습니다")
             onDone(true)
@@ -778,14 +780,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
-    /** 지운 항목에 걸린 대기 설정을 빼고, 서버가 아는 번호를 돌려준다. */
-    private suspend fun dropWaiting(target: String, codeNo: Int): Int {
-        var known = codeNo
+    /** 지운 항목에 걸린 대기 설정을 빼고, 서버가 아는 번호와 아직 안 올린 새 항목의 표시를 돌려준다. */
+    private suspend fun dropWaiting(target: String, codeNo: Int): Pair<Int, String> {
+        var known = codeNo to ""
         settings.editPending { pending ->
-            known = MasterEdits.serverNo(pending, target, codeNo)
+            known = MasterEdits.serverNo(pending, target, codeNo) to MasterEdits.newUid(pending, target, codeNo)
             PendingQueue.dropSettings(pending, target = target, codeNo = codeNo)
         }
         return known
+    }
+
+    /** 아직 안 올린 항목이면 삭제 표시를 남기지 않는다. 남기면 다른 폰이 그 번호로 만든 항목의 사진이 지워진다. */
+    private suspend fun dropPhoto(kind: String, codeNo: Int, unsent: Boolean) {
+        withContext(Dispatchers.IO) {
+            val store = app.container.photos()
+            if (unsent) store.forget(kind, codeNo) else store.tombstone(kind, codeNo)
+        }
+        photoEpoch.value = photoEpoch.value + 1
     }
 
     private suspend fun markLinkEdited(state: AppUiState, productId: Long) {
@@ -820,11 +831,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val product = uiState.value.workspace?.products?.firstOrNull { it.id == id }
+            var unsent = false
             val err = LocalWrites.run {
                 val now = productIdNow(id) ?: return@run GONE
                 repo.deleteProduct(now).also {
                     if (it == null) {
-                        settings.enqueue(SyncCoordinator.deleteProduct(now, dropWaiting(MasterEdits.PRODUCT, product?.codeNo ?: 0)))
+                        val (no, uid) = dropWaiting(MasterEdits.PRODUCT, product?.codeNo ?: 0)
+                        settings.enqueue(SyncCoordinator.deleteProduct(now, no, uid))
+                        unsent = uid.isNotEmpty()
                     }
                 }
             }
@@ -834,8 +848,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (product != null && product.codeNo in 1..CodeNo.MAX) {
-                withContext(Dispatchers.IO) { app.container.photos().tombstone("product", product.codeNo) }
-                photoEpoch.value = photoEpoch.value + 1
+                dropPhoto("product", product.codeNo, unsent)
             }
             show("단품을 삭제했습니다")
             onDone(true)
@@ -1113,7 +1126,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = finishedIdNow(id) ?: return@run GONE
                 repo.deleteFinished(now).also {
                     if (it == null) {
-                        settings.enqueue(SyncCoordinator.deleteFinished(now, dropWaiting(MasterEdits.FINISHED, item?.codeNo ?: 0)))
+                        val (no, uid) = dropWaiting(MasterEdits.FINISHED, item?.codeNo ?: 0)
+                        settings.enqueue(SyncCoordinator.deleteFinished(now, no, uid))
                     }
                 }
             }

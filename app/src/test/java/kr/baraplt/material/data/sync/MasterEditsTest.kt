@@ -126,4 +126,38 @@ class MasterEditsTest {
     private fun record(edits: List<JSONObject>) = MasterEdits.record(JSONArray(), edits)
 
     private fun JSONArray.single(): JSONObject = toObjList().single()
+
+    @Test
+    fun newItemCarriesTheSameMarkEveryTimeItIsSent() {
+        val after = base.copy(products = base.products + ProductEntity(id = 23, codeNo = 3, name = "새 단품"))
+        val queue = record(MasterEdits.changed(base, after))
+        val uid = MasterEdits.newUid(queue, MasterEdits.PRODUCT, 3)
+        assertTrue(uid.isNotBlank())
+        repeat(2) { assertEquals(uid, MasterEdits.body(queue, after).getJSONArray("products").single().getString("uid")) }
+        assertEquals("", MasterEdits.newUid(queue, MasterEdits.PRODUCT, 1))
+        assertEquals("", MasterEdits.newUid(queue, MasterEdits.MATERIAL, 3))
+        // 올리기 전에 번호를 바꿔도 같은 항목이다.
+        val nine = after.copy(products = after.products.map { if (it.id == 23L) it.copy(codeNo = 9) else it })
+        val moved = MasterEdits.record(queue, MasterEdits.changed(after, nine))
+        assertEquals(uid, MasterEdits.newUid(moved, MasterEdits.PRODUCT, 9))
+    }
+
+    @Test
+    fun numbersFromTheServerAreReadByKind() {
+        val reply = JSONArray(
+            listOf(
+                JSONObject().put("target", "product").put("from", 5).put("to", 7),
+                JSONObject().put("target", "material").put("from", 2).put("to", 4)
+            )
+        )
+        assertEquals(mapOf("product" to mapOf(5 to 7), "material" to mapOf(2 to 4)), MasterEdits.numbers(reply))
+        assertTrue(MasterEdits.numbers(null).isEmpty())
+    }
+
+    @Test
+    fun itemMadeWhileSendingMovesOutOfTheWay() {
+        assertEquals(mapOf(5 to 6, 6 to 7), MasterEdits.makeRoom(mapOf(5 to 6), setOf(1, 5, 6)))
+        assertEquals(mapOf(5 to 6), MasterEdits.makeRoom(mapOf(5 to 6), setOf(1, 5)))
+        assertEquals(mapOf(1 to 2, 2 to 8), MasterEdits.makeRoom(mapOf(1 to 2, 2 to 8), setOf(1, 2)))
+    }
 }

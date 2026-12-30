@@ -75,6 +75,12 @@ object PendingQueue {
         }
     )
 
+    /** 여러 번호를 한꺼번에 바꾼다. 바뀐 번호가 다시 바뀌지 않게 음수로 옮겼다가 되돌린다. */
+    fun renumberAll(pending: JSONArray, target: String, numbers: Map<Int, Int>): JSONArray {
+        val away = numbers.entries.fold(pending) { queue, (from, to) -> renumber(queue, target, from, -to) }
+        return numbers.values.fold(away) { queue, to -> renumber(queue, target, -to, to) }
+    }
+
     /**
      * 지운 서열장이나 항목에 걸린, 아직 안 보낸 설정을 뺀다. 남겨 두면 서버가 거절해 쓸데없는 안내가 나온다.
      */

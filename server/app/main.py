@@ -51,6 +51,9 @@ async def lifespan(app: FastAPI):
         await conn.execute("ALTER TABLE materials ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE finished_goods ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''")
+        # 새 항목을 만든 폰이 붙인 표시. 번호가 같아도 다른 폰이 만든 다른 항목인지 구별한다.
+        for table in ("materials", "products", "finished_goods"):
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS client_uid TEXT NOT NULL DEFAULT ''")
         await conn.execute("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS screen_labels TEXT NOT NULL DEFAULT '{}'")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS safety_stock INT NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS made_material_id BIGINT NOT NULL DEFAULT 0")
@@ -249,7 +252,7 @@ async def lifespan(app: FastAPI):
 
 
 # 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
-VERSION = "1.1.58"
+VERSION = "1.1.59"
 
 
 def _build_id() -> str:
@@ -1415,6 +1418,9 @@ async def push(request: Request):
         async with conn.transaction():
             maps = {"materials": {}, "products": {}, "finished": {}, "materialCodes": {}, "productCodes": {}}
             if can_edit_masters(user):
+                if body.get("masterEdits") is not None:
+                    # 두 폰이 같은 때 새 항목을 올려도 번호를 하나씩 정하게 한다.
+                    await conn.execute("SELECT pg_advisory_xact_lock($1)", wid)
                 maps = await _upsert_masters(conn, user["workspace_id"], body)
                 if body.get("masterEdits") is not None:
                     notices = await _apply_master_edits(conn, user["workspace_id"], body["masterEdits"], maps)
@@ -1511,6 +1517,11 @@ async def push(request: Request):
         "mastersApplied": can_edit_masters(user),
         "masterEdits": True,
         "notices": notices,
+        # 폰이 보낸 번호와 다르게 저장한 항목. 폰은 남은 대기 항목과 사진을 이 번호로 옮긴다.
+        "numbers": [
+            {"target": target, "from": old, "to": new}
+            for (target, old), new in maps.get("keptNumbers", {}).items() if new > 0
+        ],
     })
 
 
@@ -1616,8 +1627,9 @@ async def stocktake(request: Request):
             for item in body.get("counts") or []:
                 mid = int(item.get("materialId") or 0)
                 code_no = int(item.get("codeNo") or 0)
-                if mid not in currents and code_no in by_code:
-                    mid = by_code[code_no]
+                if code_no > 0:
+                    # 폰에서 새로 만든 자재의 id는 다른 자재의 서버 id와 같을 수 있어 번호로 찾는다.
+                    mid = by_code.get(code_no, 0)
                 physical = float(item.get("physicalQty"))
                 snap = currents.get(mid)
                 if snap is None:
@@ -2001,6 +2013,11 @@ async def _delete_material(conn, user, item) -> dict[str, Any]:
 
 async def _find_master(conn, table: str, user, item):
     wid = user["workspace_id"]
+    if item.get("uid"):
+        # 만들고 서버에 올리기 전에 지운 항목. 번호로 찾으면 다른 폰이 그 번호로 만든 항목을 지운다.
+        return await conn.fetchrow(
+            f"SELECT * FROM {table} WHERE workspace_id = $1 AND client_uid = $2", wid, str(item["uid"])
+        )
     code_no = int(item.get("codeNo") or 0)
     if code_no > 0:
         return await conn.fetchrow(
@@ -2555,6 +2572,7 @@ async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> li
     notices: list[str] = []
     kept = maps["keptNumbers"] = await _renumber_masters(conn, wid, edits.get("renumbers") or [], notices)
     skipped: set[tuple[str, int]] = set()
+    moved: list[str] = []
 
     async def find(target: str, code_no) -> int | None:
         code_no = int(code_no or 0)
@@ -2569,11 +2587,23 @@ async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> li
         ("finished", "finished", "finished", None),
     ):
         table, label = _EDIT_TABLES[target]
-        for item in edits.get(key) or []:
+        rows = edits.get(key) or []
+        for item in rows:
             code_no = int(item.get("codeNo") or 0)
             if code_no <= 0:
                 continue
-            row_id = await find(target, code_no)
+            if item.get("new"):
+                used = {int(x.get("codeNo") or 0) for x in rows}
+                row_id, number, twin = await _place_new_item(conn, wid, table, item, used)
+                if number != code_no:
+                    kept[(target, code_no)] = number
+                    if number < 0:
+                        skipped.add((target, code_no))
+                        notices.append(f"{label} 번호가 1000번까지 차서 NO.{code_no}을(를) 저장하지 못했습니다")
+                        continue
+                    moved.append(f"{label} NO.{code_no} → NO.{number}" + (" (이름이 같은 항목이 이미 있습니다)" if twin else ""))
+            else:
+                row_id = await find(target, code_no)
             if row_id is None and not item.get("new"):
                 skipped.add((target, code_no))
                 notices.append(f"{label} NO.{code_no}은(는) 다른 폰에서 지웠거나 번호를 바꿔서 저장하지 않았습니다")
@@ -2597,6 +2627,8 @@ async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> li
                     raw = values[name]
                     pairs.append((column, cast(raw) if raw is not None else cast()))
             pairs.append(("updated_at", now_ms()))
+            if item.get("new") and item.get("uid"):
+                pairs.append(("client_uid", str(item["uid"])))
             if row_id is None:
                 if not any(c == "name" for c, _ in pairs):
                     continue
@@ -2604,7 +2636,7 @@ async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> li
                 marks = ", ".join(f"${i + 3}" for i in range(len(pairs)))
                 row_id = await conn.fetchval(
                     f"INSERT INTO {table} (workspace_id, code_no, {columns}) VALUES ($1, $2, {marks}) RETURNING id",
-                    wid, code_no, *[v for _, v in pairs],
+                    wid, kept.get((target, code_no), code_no), *[v for _, v in pairs],
                 )
             else:
                 sets = ", ".join(f"{c} = ${i + 2}" for i, (c, _) in enumerate(pairs))
@@ -2671,13 +2703,55 @@ async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> li
                 f"ON CONFLICT (workspace_id, {owner}, year_month) DO UPDATE SET qty = EXCLUDED.qty",
                 wid, owner_id, ym, int(item.get("qty") or 0),
             )
+    if moved:
+        # 폰은 첫 문구만 보여 준다. 바뀐 번호는 모두 알아야 하므로 한 문구로 묶어 앞에 둔다.
+        notices.insert(0, "다른 폰에서 먼저 쓴 번호라 새 번호로 저장했습니다: " + ", ".join(moved))
     return notices
 
 
+async def _place_new_item(conn, wid: int, table: str, item, used: set[int]) -> tuple[int | None, int, bool]:
+    """
+    새 항목이 쓸 번호를 정한다. 다른 폰이 먼저 쓴 번호면 덮어쓰지 않고 빈 번호를 준다.
+    (이미 있는 줄의 id나 None, 번호, 먼저 쓴 항목과 이름이 같은지). 빈 번호가 없으면 번호는 -1이다.
+    """
+    want = int(item.get("codeNo") or 0)
+    uid = str(item.get("uid") or "")
+    name = str(item.get("name") or "").strip()
+    taken = await conn.fetchrow(
+        f"SELECT id, name, client_uid FROM {table} WHERE workspace_id = $1 AND code_no = $2", wid, want
+    )
+    twin = taken is not None and taken["name"].strip() == name
+    if uid:
+        # 응답을 못 받아 다시 보낸 것이면 이미 들어와 있다.
+        mine = await conn.fetchrow(f"SELECT id, code_no FROM {table} WHERE workspace_id = $1 AND client_uid = $2", wid, uid)
+        if mine is not None:
+            if taken is None:
+                await conn.execute(f"UPDATE {table} SET code_no = $2 WHERE id = $1", mine["id"], want)
+                return mine["id"], want, False
+            return mine["id"], mine["code_no"], twin and taken["id"] != mine["id"]
+    elif twin and not taken["client_uid"]:
+        # 1.1.58은 표시를 보내지 않는다. 이름까지 같으면 다시 보낸 것으로 본다.
+        return taken["id"], want, False
+    if taken is None:
+        return None, want, False
+    # 이 폰이 함께 보낸 번호는 피한다. 되도록 맨 뒤 번호를 주고, 1000번까지 찼으면 앞의 빈 번호를 준다.
+    number = await conn.fetchval(
+        f"SELECT n FROM generate_series(1, 1000) n WHERE NOT (n = ANY($2::int[])) "
+        f"AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.workspace_id = $1 AND t.code_no = n) "
+        f"ORDER BY n <= (SELECT MAX(code_no) FROM {table} WHERE workspace_id = $1), n LIMIT 1",
+        wid, list(used),
+    )
+    return None, number or -1, twin
+
+
 def _kept_number(maps, target: str, item: dict[str, Any]) -> dict[str, Any]:
-    """번호를 못 바꾼 항목의 입력이 그 번호를 쓰는 다른 항목에 붙지 않게, 서버에 남은 번호로 고친다."""
+    """번호를 못 바꾸거나 새 번호를 받은 항목의 입력이 그 번호를 쓰는 다른 항목에 붙지 않게, 서버의 번호로 고친다."""
     number = maps.get("keptNumbers", {}).get((target, int(item.get("codeNo") or 0)))
-    return {**item, "codeNo": number} if number else item
+    if not number:
+        return item
+    if number < 0:  # 저장하지 못한 항목이다. 폰의 id로도 다른 항목을 찾지 않게 한다.
+        return {**item, "codeNo": 0, "materialId": 0, "productId": 0, "finishedGoodId": 0}
+    return {**item, "codeNo": number}
 
 
 async def _renumber_masters(conn, wid: int, renumbers, notices: list[str]) -> dict[tuple[str, int], int]:

@@ -311,10 +311,7 @@ class SyncCoordinator(
         // 서버 쪽 수정 시간이 먼저 끝났으면 기초정보만 빠지고 성공한다. 그때는 다시 보낼 것으로 남긴다.
         // 고친 칸만 받는 것을 모르는 서버면 masterEdits가 없다. 그때도 지우지 않고 남긴다.
         val mastersApplied = includeMasters && data.optBoolean("mastersApplied", true) && data.optBoolean("masterEdits")
-        if (mastersApplied) {
-            settings.clearMastersDirty(dirtyStamp)
-            out.links = MadeLinkSync.edits(out.pending)
-        }
+        if (mastersApplied) settings.clearMastersDirty(dirtyStamp)
         val rejected = (data.optJSONArray("rejected") ?: JSONArray()).toObjList()
         // 이 폰에만 있는 자재일 수 있으므로, 기초정보를 다 올린 뒤에도 없다고 할 때만 뺀다.
         val mastersSent = mastersApplied || dirtyStamp == 0L || discardLockedMasters
@@ -327,6 +324,8 @@ class SyncCoordinator(
         next = PendingAfterImport.dropAccepted(next, JSONArray(refused))
         if (mastersApplied) next = PendingAfterImport.dropKinds(next, setOf(PLACE_EDIT, OpeningEdits.ALL, MasterEdits.KIND, MasterEdits.ALL))
         commit(out, next)
+        takeNumbers(out, MasterEdits.numbers(data.optJSONArray("numbers")))
+        if (mastersApplied) out.links = MadeLinkSync.edits(out.pending)
         data.optJSONArray("notices")?.optString(0)?.takeIf { it.isNotBlank() }?.let {
             out.warn(it)
             out.restore = true
@@ -338,6 +337,29 @@ class SyncCoordinator(
         rejected.firstOrNull { it !in refused }?.let {
             val hint = if (it.optString("code") == "MONTH_CLOSED") " 관리책임자가 마감을 해제하면 다시 보냅니다" else ""
             stop("전송이 거절되었습니다. " + PendingAfterImport.describe(it, before) + hint, attention = true)
+        }
+    }
+
+    /**
+     * 다른 폰이 먼저 쓴 번호라 서버가 다른 번호로 저장한 항목을 이 폰에서도 그 번호로 바꾼다.
+     * 그대로 두면 남은 재고조사, 실적, 사진이 그 번호를 쓰는 다른 항목으로 간다.
+     */
+    private suspend fun takeNumbers(out: Outbox, moved: Map<String, Map<Int, Int>>) {
+        if (moved.isEmpty()) return
+        LocalWrites.run {
+            val local = db().exportBundle()
+            moved.forEach { (target, numbers) ->
+                val mine = when (target) {
+                    MasterEdits.MATERIAL -> local.materials.map { it.codeNo }
+                    MasterEdits.PRODUCT -> local.products.map { it.codeNo }
+                    else -> local.finished.map { it.codeNo }
+                }
+                val all = MasterEdits.makeRoom(numbers, mine.toSet())
+                db().renumber(target, all)
+                settings.editPending { PendingQueue.renumberAll(it, target, all) }
+                out.pending = PendingQueue.renumberAll(out.pending, target, all)
+                if (target != MasterEdits.FINISHED) photos?.renumber(target, all)
+            }
         }
     }
 
@@ -822,20 +844,24 @@ class SyncCoordinator(
         /** 서열장 이름 변경. [to]가 비면 삭제. */
         fun editPlace(from: String, to: String) = JSONObject().put("kind", PLACE_EDIT).put("from", from).put("to", to)
 
-        fun deleteMaterial(id: Long, codeNo: Int) = JSONObject()
+        /** [uid]는 아직 서버에 올리지 않은 새 항목의 표시. 있으면 서버가 번호 대신 이것으로 찾는다. */
+        fun deleteMaterial(id: Long, codeNo: Int, uid: String = "") = JSONObject()
             .put("kind", "delete_material")
             .put("id", id)
             .put("codeNo", codeNo)
+            .put("uid", uid)
 
-        fun deleteProduct(id: Long, codeNo: Int) = JSONObject()
+        fun deleteProduct(id: Long, codeNo: Int, uid: String = "") = JSONObject()
             .put("kind", "delete_product")
             .put("id", id)
             .put("codeNo", codeNo)
+            .put("uid", uid)
 
-        fun deleteFinished(id: Long, codeNo: Int) = JSONObject()
+        fun deleteFinished(id: Long, codeNo: Int, uid: String = "") = JSONObject()
             .put("kind", "delete_finished")
             .put("id", id)
             .put("codeNo", codeNo)
+            .put("uid", uid)
 
         fun deleteMovement(
             id: Long,

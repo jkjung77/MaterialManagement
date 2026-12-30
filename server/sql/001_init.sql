@@ -34,6 +34,7 @@ CREATE TABLE materials (
     barcode         TEXT NOT NULL DEFAULT '',
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at      BIGINT NOT NULL,
+    client_uid      TEXT NOT NULL DEFAULT '',
     UNIQUE (workspace_id, code_no)
 );
 
@@ -77,6 +78,7 @@ CREATE TABLE products (
     made_from       TEXT NOT NULL DEFAULT '',
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at      BIGINT NOT NULL,
+    client_uid      TEXT NOT NULL DEFAULT '',
     UNIQUE (workspace_id, code_no)
 );
 
@@ -133,6 +135,7 @@ CREATE TABLE finished_goods (
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at      BIGINT NOT NULL,
     barcode         TEXT NOT NULL DEFAULT '',
+    client_uid      TEXT NOT NULL DEFAULT '',
     UNIQUE (workspace_id, code_no)
 );
 

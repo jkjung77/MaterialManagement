@@ -91,4 +91,18 @@ class PendingQueueTest {
     private fun queue(vararg items: JSONObject) = JSONArray(items.toList())
 
     private fun uids(arr: JSONArray) = arr.toObjList().map { it.optString("clientUid") }
+
+    @Test
+    fun severalNumbersChangeAtOnceWithoutChaining() {
+        val queue = JSONArray()
+            .put(JSONObject().put("kind", "production").put("codeNo", 1))
+            .put(JSONObject().put("kind", "production").put("codeNo", 2))
+            .put(JSONObject().put("kind", "movement").put("codeNo", 1))
+            .put(JSONObject().put("kind", "stocktake").put("counts", JSONArray().put(JSONObject().put("codeNo", 1))))
+        val products = PendingQueue.renumberAll(queue, MasterEdits.PRODUCT, mapOf(1 to 2, 2 to 8))
+        assertEquals(listOf(2, 8, 1), (0..2).map { products.getJSONObject(it).getInt("codeNo") })
+        val materials = PendingQueue.renumberAll(queue, MasterEdits.MATERIAL, mapOf(1 to 6))
+        assertEquals(listOf(1, 2, 6), (0..2).map { materials.getJSONObject(it).getInt("codeNo") })
+        assertEquals(6, materials.getJSONObject(3).getJSONArray("counts").getJSONObject(0).getInt("codeNo"))
+    }
 }
