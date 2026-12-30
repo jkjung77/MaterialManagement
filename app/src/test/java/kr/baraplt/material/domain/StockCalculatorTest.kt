@@ -170,6 +170,26 @@ class StockCalculatorTest {
     }
 
     @Test
+    fun sequenceAlertFollowsTheLimitOfEachPlace() {
+        fun product(vararg moves: PlaceMove) = ProductSnapshot(
+            id = 1, codeNo = 1, name = "A", sellPrice = 0.0, bom = emptyList(), monthPlan = 0, produced = 0, safetyStock = 10,
+            places = StockCalculator.allocateFinished(moves.toList(), finishedUse = 0).first
+        )
+        val item = product(
+            PlaceMove(1, "울산", opening = 30, limit = 50),
+            PlaceMove(2, "경주", opening = 5, limit = 3),
+            PlaceMove(3, "아산", opening = 8),
+            PlaceMove(4, "광주", opening = 1, limit = 0),
+            PlaceMove(5, "화성")
+        )
+        assertEquals(listOf("울산", "아산"), item.lowPlaces.map { it.name })
+        assertEquals(2, item.sequenceAlerts)
+        assertEquals(1, product(PlaceMove(1, "울산", limit = 5)).sequenceAlerts)
+        assertEquals(1, product(PlaceMove(1, "울산", opening = 5, limit = 5)).sequenceAlerts)
+        assertEquals(0, product(PlaceMove(1, "울산", opening = 6, limit = 5)).sequenceAlerts)
+    }
+
+    @Test
     fun assignedFinishedLeavesTheChosenPlace() {
         val (lines, left) = StockCalculator.allocateFinished(
             listOf(

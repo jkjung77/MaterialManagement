@@ -5,7 +5,9 @@ import kr.baraplt.material.data.ItemPhotoStore
 import kr.baraplt.material.data.LocalWrites
 import kr.baraplt.material.data.OpsPermit
 import kr.baraplt.material.data.SettingsStore
+import kr.baraplt.material.data.entity.SequencePlaceLimitEntity
 import kr.baraplt.material.data.repo.AppRepository
+import kr.baraplt.material.data.repo.BackupBundle
 import kr.baraplt.material.domain.PhotoStamp
 import kr.baraplt.material.domain.PhotoSyncAction
 import kr.baraplt.material.domain.PhotoSyncPlan
@@ -627,7 +629,9 @@ class SyncCoordinator(
                 productOpenings = MonthCarry.keepOtherMonths(incoming.productOpenings, before.productOpenings) { it.yearMonth },
                 sequencePlaces = places,
                 sequenceDays = days,
-                sequencePlaceOpenings = placeOpenings
+                sequencePlaceOpenings = placeOpenings,
+                sequencePlaceLimits = if (data.has("sequencePlaceLimits")) incoming.sequencePlaceLimits
+                else keepPlaceLimits(before, incoming.copy(sequencePlaces = places))
             )
         )
         val after = db().exportBundle()
@@ -637,6 +641,19 @@ class SyncCoordinator(
             extraProdIdToCode = before.products.associate { it.id to it.codeNo },
             extraProdCodeToId = after.products.associate { it.codeNo to it.id }
         )
+    }
+
+    /** 리미트를 모르는 서버에서 받을 때, 이 폰에 정한 값을 이름과 번호로 다시 잇는다. */
+    private fun keepPlaceLimits(before: BackupBundle, after: BackupBundle): List<SequencePlaceLimitEntity> {
+        val placeName = before.sequencePlaces.associate { it.id to it.name }
+        val placeId = after.sequencePlaces.associate { it.name to it.id }
+        val code = before.products.associate { it.id to it.codeNo }
+        val productId = after.products.associate { it.codeNo to it.id }
+        return before.sequencePlaceLimits.mapNotNull { row ->
+            val place = placeId[placeName[row.placeId]] ?: return@mapNotNull null
+            val product = productId[code[row.productId]] ?: return@mapNotNull null
+            row.copy(id = 0, placeId = place, productId = product)
+        }
     }
 
     /** 서버 자료를 받으면 이 폰의 id가 바뀐다. 대기 항목을 번호(codeNo) 기준으로 다시 잇는다. */
@@ -657,7 +674,7 @@ class SyncCoordinator(
                     next.put(
                         when (item.optString("kind")) {
                             "movement", "delete_movement" -> PendingSyncIds.enrichMovement(item, idToCode, codeToId)
-                            "production", "sequence_shipment", "sequence_scrap", "sequence_day" ->
+                            "production", "sequence_shipment", "sequence_scrap", "sequence_day", "place_limit" ->
                                 PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
                             else -> item
                         }
@@ -765,7 +782,8 @@ class SyncCoordinator(
             "finished_production" to "finishedProduction",
             "sequence_shipment" to "sequenceShipments",
             "sequence_scrap" to "sequenceScraps",
-            "sequence_day" to "sequenceDays"
+            "sequence_day" to "sequenceDays",
+            "place_limit" to "placeLimits"
         )
 
         private val MASTER_KEYS = listOf(
@@ -782,6 +800,7 @@ class SyncCoordinator(
             "sequence_shipment",
             "sequence_scrap",
             "sequence_day",
+            "place_limit",
             "delete_movement",
             "delete_material",
             "delete_product",
@@ -891,6 +910,15 @@ class SyncCoordinator(
             .put("defect", defect)
             .put("note", note)
             .put("release", release)
+
+        /** 서열장 한 곳의 리미트. [qty]가 null이면 정한 값을 지운다. */
+        fun placeLimit(placeName: String, productId: Long, codeNo: Int, qty: Int?) = JSONObject()
+            .put("kind", "place_limit")
+            .put("clientUid", UUID.randomUUID().toString())
+            .put("placeName", placeName)
+            .put("productId", productId)
+            .put("codeNo", codeNo)
+            .put("qty", qty ?: JSONObject.NULL)
 
         fun sequenceShipment(productId: Long, workDate: String, qty: Int, codeNo: Int = 0) = JSONObject()
             .put("kind", "sequence_shipment")

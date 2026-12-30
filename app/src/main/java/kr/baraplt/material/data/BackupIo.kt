@@ -7,6 +7,7 @@ import kr.baraplt.material.data.entity.FinishedProductionEntity
 import kr.baraplt.material.data.entity.ProductOpeningEntity
 import kr.baraplt.material.data.entity.SequenceDayEntity
 import kr.baraplt.material.data.entity.SequencePlaceEntity
+import kr.baraplt.material.data.entity.SequencePlaceLimitEntity
 import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
@@ -146,6 +147,11 @@ object BackupIo {
                 )
             }
         })
+        root.put("sequencePlaceLimits", JSONArray().also { arr ->
+            bundle.sequencePlaceLimits.forEach {
+                arr.put(JSONObject().put("id", it.id).put("placeId", it.placeId).put("productId", it.productId).put("qty", it.qty))
+            }
+        })
         root.put("finishedSupport", JSONArray().also { arr ->
             bundle.finishedSupport.forEach {
                 arr.put(
@@ -246,6 +252,9 @@ object BackupIo {
                     it.optLong("id"), it.optLong("placeId"), it.optLong("productId"),
                     it.optString("yearMonth"), it.optInt("qty")
                 )
+            },
+            sequencePlaceLimits = root.optJSONArray("sequencePlaceLimits").orEmpty().map {
+                SequencePlaceLimitEntity(it.optLong("id"), it.optLong("placeId"), it.optLong("productId"), it.optInt("qty"))
             },
             finishedSupport = root.optJSONArray("finishedSupport").orEmpty().map {
                 FinishedSupportEntity(

@@ -19,7 +19,8 @@ object PendingAfterImport {
         val uid = rejected.optString("clientUid")
         val item = pending.firstOrNull { uid.isNotBlank() && it.optString("clientUid") == uid } ?: return "$reason."
         val day = item.optString("occurredOn").ifBlank { item.optString("workDate") }
-        return "$reason(NO.${item.optInt("codeNo")} · $day)."
+        val where = day.ifBlank { item.optString("placeName") }
+        return "$reason(NO.${item.optInt("codeNo")} · $where)."
     }
 
     /** 아직 서버에 안 보낸 입출고를 지울 때, 서버 삭제 대신 취소할 대기 항목 위치. 없으면 -1. */
@@ -51,6 +52,10 @@ object PendingAfterImport {
         data.put("sequenceScraps", filterBy(data.optJSONArray("sequenceScraps"), "productId", prodIds))
         data.put("sequenceDays", filterBy(data.optJSONArray("sequenceDays"), "productId", prodIds))
         data.put("sequencePlaceOpenings", filterBy(data.optJSONArray("sequencePlaceOpenings"), "productId", prodIds))
+        // 없는 것과 빈 것은 다르다. 예전 서버는 리미트를 보내지 않으므로 빈 목록을 만들어 넣지 않는다.
+        if (data.has("sequencePlaceLimits")) {
+            data.put("sequencePlaceLimits", filterBy(data.optJSONArray("sequencePlaceLimits"), "productId", prodIds))
+        }
         data.put("finishedSupport", filterBy(filterBy(data.optJSONArray("finishedSupport"), "finishedGoodId", finIds), "productId", prodIds))
         return data
     }
@@ -114,7 +119,7 @@ object PendingAfterImport {
 
     private val SENT_KINDS = setOf(
         "movement", "production", "finished_production",
-        "sequence_shipment", "sequence_scrap", "sequence_day"
+        "sequence_shipment", "sequence_scrap", "sequence_day", "place_limit"
     )
 
     private fun JSONObject.toMovementKey() = MovementKey(

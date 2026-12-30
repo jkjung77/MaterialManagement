@@ -113,7 +113,8 @@ data class PlaceMove(
     val inbound: Int = 0,
     val support: Int = 0,
     val defect: Int = 0,
-    val release: Int = 0
+    val release: Int = 0,
+    val limit: Int? = null
 )
 
 data class PlaceStockLine(
@@ -125,8 +126,18 @@ data class PlaceStockLine(
     val defect: Int = 0,
     val release: Int = 0,
     val finished: Int = 0,
-    val current: Int = 0
-)
+    val current: Int = 0,
+    /** 이 서열장에서 이 단품에 정한 리미트. null이면 단품 안전재고를 따르고, 0이면 경보를 끈 것이다. */
+    val limit: Int? = null
+) {
+    fun limitOr(safetyStock: Int): Int = limit ?: safetyStock
+
+    /** 리미트를 따로 정하지 않은 곳은, 서열을 쓰기 시작한 뒤부터 단품 안전재고로 본다. */
+    fun low(safetyStock: Int): Boolean {
+        val line = limitOr(safetyStock)
+        return line > 0 && current <= line && (limit != null || opening > 0 || inbound > 0)
+    }
+}
 
 data class ProductSnapshot(
     val id: Long,
@@ -174,8 +185,11 @@ data class ProductSnapshot(
         get() = if (places.isEmpty()) {
             safetyStock > 0 && sequence <= safetyStock && (sequenceOpening > 0 || shipped > 0)
         } else {
-            safetyStock > 0 && places.any { it.current <= safetyStock && (it.opening > 0 || it.inbound > 0) }
+            lowPlaces.isNotEmpty()
         }
+    val lowPlaces: List<PlaceStockLine> get() = places.filter { it.low(safetyStock) }
+    /** 홈의 서열경보 건수. 서열장마다 따로 센다. */
+    val sequenceAlerts: Int get() = if (places.isEmpty()) (if (sequenceLow) 1 else 0) else lowPlaces.size
     val sequenceScrapCost: Double get() = sellPrice * sequenceScrap
     val compositionUse: Int
         get() = if (places.isEmpty()) (consumed - supportUse).coerceAtLeast(0) else consumed

@@ -27,6 +27,13 @@ class PendingAfterImportTest {
     }
 
     @Test
+    fun missingLimitsStayMissing() {
+        assertEquals(false, PendingAfterImport.stripOrphans(JSONObject()).has("sequencePlaceLimits"))
+        val snap = JSONObject("""{"products":[{"id":1}],"sequencePlaceLimits":[{"productId":1},{"productId":9}]}""")
+        assertEquals(1, PendingAfterImport.stripOrphans(snap).getJSONArray("sequencePlaceLimits").length())
+    }
+
+    @Test
     fun rejectionTellsWhichItem() {
         val rejected = JSONObject().put("clientUid", "a").put("message", "마감된 달입니다")
         assertEquals(

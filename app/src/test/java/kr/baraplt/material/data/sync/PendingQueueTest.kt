@@ -66,6 +66,17 @@ class PendingQueueTest {
     }
 
     @Test
+    fun waitingLimitFollowsRenameAndLeavesWithThePlace() {
+        val limits = queue(SyncCoordinator.placeLimit("울산", 1, 2, 50), SyncCoordinator.placeLimit("아산", 3, 4, null), movement("a"))
+        val renamed = PendingQueue.renamePlace(limits, "울산", "울산 A").toObjList()
+        assertEquals("울산 A", renamed[0].optString("placeName"))
+        assertTrue(renamed[1].isNull("qty"))
+        assertEquals(2, PendingQueue.dropLimits(limits, placeName = "울산").length())
+        assertEquals(2, PendingQueue.dropLimits(limits, codeNo = 4).length())
+        assertEquals(3, PendingQueue.dropLimits(limits).length())
+    }
+
+    @Test
     fun recountOnTheSameDayIsANewSubmission() {
         fun uid() = SyncCoordinator.stocktake("2026-08", "2026-08-31", mapOf(1L to 5.0), mapOf(1L to 1000))
             .getJSONArray("counts").getJSONObject(0).optString("clientUid")

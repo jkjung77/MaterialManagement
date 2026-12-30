@@ -49,14 +49,22 @@ object PendingQueue {
         return toArray(left)
     }
 
-    /** 서열장 이름을 고치면, 아직 안 보낸 서열 실적도 새 이름으로 보낸다. */
+    /** 서열장 이름을 고치면, 아직 안 보낸 서열 실적과 리미트도 새 이름으로 보낸다. */
     fun renamePlace(pending: JSONArray, from: String, to: String): JSONArray = toArray(
         objects(pending).map { item ->
-            if (item.optString("kind") == "sequence_day" && item.optString("placeName") == from) {
+            if (item.optString("kind") in setOf("sequence_day", "place_limit") && item.optString("placeName") == from) {
                 JSONObject(item.toString()).put("placeName", to)
             } else {
                 item
             }
+        }
+    )
+
+    /** 지운 서열장이나 단품에 걸린, 아직 안 보낸 리미트를 뺀다. 남겨 두면 서버가 거절해 쓸데없는 안내가 나온다. */
+    fun dropLimits(pending: JSONArray, placeName: String = "", codeNo: Int = 0): JSONArray = toArray(
+        objects(pending).filterNot {
+            it.optString("kind") == "place_limit" &&
+                ((placeName.isNotBlank() && it.optString("placeName") == placeName) || (codeNo > 0 && it.optInt("codeNo") == codeNo))
         }
     )
 

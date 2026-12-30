@@ -21,6 +21,7 @@ import kr.baraplt.material.data.entity.ProductEntity
 import kr.baraplt.material.data.entity.ProductPlanEntity
 import kr.baraplt.material.data.entity.SequenceDayEntity
 import kr.baraplt.material.data.entity.SequencePlaceEntity
+import kr.baraplt.material.data.entity.SequencePlaceLimitEntity
 import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
 import kr.baraplt.material.data.entity.SequenceShipmentEntity
@@ -487,6 +488,27 @@ interface SequencePlaceOpeningDao {
     suspend fun countForPlace(placeId: Long): Int
 
     @Query("DELETE FROM sequence_place_openings WHERE placeId = :placeId")
+    suspend fun deleteForPlace(placeId: Long)
+}
+
+@Dao
+interface SequencePlaceLimitDao {
+    @Query("SELECT * FROM sequence_place_limits")
+    fun observeAll(): Flow<List<SequencePlaceLimitEntity>>
+
+    @Query("SELECT * FROM sequence_place_limits")
+    suspend fun getAll(): List<SequencePlaceLimitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<SequencePlaceLimitEntity>)
+
+    @Query("DELETE FROM sequence_place_limits WHERE placeId = :placeId AND productId = :productId")
+    suspend fun delete(placeId: Long, productId: Long)
+
+    @Query("DELETE FROM sequence_place_limits WHERE productId = :productId")
+    suspend fun deleteForProduct(productId: Long)
+
+    @Query("DELETE FROM sequence_place_limits WHERE placeId = :placeId")
     suspend fun deleteForPlace(placeId: Long)
 }
 

@@ -170,9 +170,9 @@ fun HomeScreen(
                 item {
                     TwoCol {
                         val productLow = ws.products.count { it.stockLow }
-                        val sequenceLow = ws.products.count { it.sequenceLow }
+                        val sequenceLow = ws.products.sumOf { it.sequenceAlerts }
                         KpiTile("단품경보", "$productLow", "사내 안전재고 이하", Modifier.weight(1f), unit = "건", onClick = { onAlert("product") })
-                        KpiTile("서열경보", "$sequenceLow", "서열 안전재고 이하", Modifier.weight(1f), unit = "건", onClick = { onAlert("sequence") })
+                        KpiTile("서열경보", "$sequenceLow", "서열장 리미트 이하", Modifier.weight(1f), unit = "건", onClick = { onAlert("sequence") })
                     }
                 }
                 val need = ws.required.filter { it.shortage > 0 }

@@ -210,8 +210,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 combine(
                     repo.observeSequenceDays(month),
                     repo.observeSequencePlaces(),
-                    repo.observeSequencePlaceOpenings(month)
-                ) { _, _, _ -> Unit }
+                    repo.observeSequencePlaceOpenings(month),
+                    repo.observeSequencePlaceLimits()
+                ) { _, _, _, _ -> Unit }
             ) { _, _, _, _ -> Unit }
         ) { _, _, _ -> Unit }
             .conflate()
@@ -783,7 +784,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val err = LocalWrites.run {
                 val now = productIdNow(id) ?: return@run GONE
                 repo.deleteProduct(now).also {
-                    if (it == null) settings.enqueue(SyncCoordinator.deleteProduct(now, product?.codeNo ?: 0))
+                    if (it == null) {
+                        settings.editPending { pending -> PendingQueue.dropLimits(pending, codeNo = product?.codeNo ?: 0) }
+                        settings.enqueue(SyncCoordinator.deleteProduct(now, product?.codeNo ?: 0))
+                    }
                 }
             }
             if (err != null) {
@@ -943,6 +947,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = placeIdNow(id) ?: return@run GONE
                 repo.deleteSequencePlace(now).also {
                     if (it == null) {
+                        settings.editPending { pending -> PendingQueue.dropLimits(pending, placeName = old) }
                         settings.enqueue(SyncCoordinator.editPlace(old, ""))
                         settings.markMastersDirty()
                     }
@@ -959,29 +964,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setPlaceOpening(placeId: Long, productId: Long, qty: Int) {
+    /**
+     * 단품출고(서열)의 「기초정보 수정」. [opening]이 null이면 시작재고는 그대로 둔다.
+     * [limit]이 null이면 정한 리미트를 지우고 단품 안전재고를 따른다. 리미트는 달과 상관없어 마감된 달에도 고친다.
+     */
+    fun savePlaceBasics(placeId: Long, productId: Long, opening: Int?, limit: Int?) {
         viewModelScope.launch {
             val state = uiState.value
             if (!state.canEditMasters) {
                 show(NO_MASTERS)
                 return@launch
             }
-            if (state.closed) {
-                show("마감된 달은 시작재고를 바꾸지 않습니다")
+            val item = state.workspace?.products?.firstOrNull { it.id == productId }
+            val line = item?.places?.firstOrNull { it.placeId == placeId }
+            val name = state.workspace?.sequencePlaces?.firstOrNull { it.id == placeId }?.name
+            if (item == null || name == null) {
+                show(GONE)
+                return@launch
+            }
+            val newOpening = opening?.takeIf { !state.closed && it != (line?.opening ?: 0) }
+            val limitChanged = limit != line?.limit
+            if (newOpening == null && !limitChanged) {
+                show("바뀐 내용이 없습니다")
                 return@launch
             }
             val saved = LocalWrites.run {
                 val place = placeIdNow(placeId) ?: return@run false
                 val product = productIdNow(productId) ?: return@run false
-                repo.setPlaceOpening(place, product, state.month, qty)
-                settings.markMastersDirty()
+                if (newOpening != null) {
+                    repo.setPlaceOpening(place, product, state.month, newOpening)
+                    settings.markMastersDirty()
+                }
+                if (limitChanged) {
+                    repo.setPlaceLimit(place, product, limit)
+                    settings.enqueue(SyncCoordinator.placeLimit(name, product, item.codeNo, limit))
+                }
                 true
             }
             if (!saved) {
                 show(GONE)
                 return@launch
             }
-            show("이 서열장 시작재고를 저장했습니다")
+            show("「$name」 서열장의 ${item.name} 기초정보를 저장했습니다")
             syncAfterChange()
         }
     }
@@ -1399,6 +1423,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val linked = MadeLinkSync.linkedCodes(repo.exportBundle()) + MadeLinkSync.linkedCodes(bundle)
                     repo.restoreBundle(bundle)
                     linked.forEach { settings.enqueue(MadeLinkSync.edit(it)) }
+                    val placeName = bundle.sequencePlaces.associate { it.id to it.name }
+                    val codeNo = bundle.products.associate { it.id to it.codeNo }
+                    bundle.sequencePlaceLimits.forEach {
+                        val name = placeName[it.placeId] ?: return@forEach
+                        settings.enqueue(SyncCoordinator.placeLimit(name, it.productId, codeNo[it.productId] ?: return@forEach, it.qty))
+                    }
                     settings.markMastersDirty()
                 }
                 show("백업을 이 폰에만 복원했습니다. 서버에 올리려면 「서버와 맞추기」를 누르세요")

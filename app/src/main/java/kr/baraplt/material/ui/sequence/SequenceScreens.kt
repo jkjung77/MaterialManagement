@@ -6,6 +6,7 @@ import kr.baraplt.material.ui.components.rememberMastersGuard
 import kr.baraplt.material.ui.components.PrimaryButton
 import kr.baraplt.material.ui.components.KeyValue
 import kr.baraplt.material.ui.components.EntryDialog
+import kr.baraplt.material.ui.components.GhostButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,18 +58,20 @@ fun SequenceShipScreen(
     vm: AppViewModel,
     onBack: () -> Unit,
     onPrevMonth: () -> Unit,
-    onNextMonth: () -> Unit
+    onNextMonth: () -> Unit,
+    startProduct: Long = 0,
+    startPlace: Long = 0
 ) {
     val places = state.workspace?.sequencePlaces.orEmpty()
     val products = state.workspace?.products.orEmpty()
-    var placeId by remember { mutableStateOf(places.firstOrNull()?.id) }
+    var placeId by remember { mutableStateOf(startPlace.takeIf { it != 0L } ?: places.firstOrNull()?.id) }
     LaunchedEffect(places) {
         if (places.none { it.id == placeId }) placeId = places.firstOrNull()?.id
     }
     val place = places.firstOrNull { it.id == placeId }
     var query by remember { mutableStateOf("") }
     val filtered = products.filter { ItemMatch.matches(it.codeNo, it.name, query, it.barcode) }
-    var productId by remember { mutableStateOf(products.firstOrNull()?.id) }
+    var productId by remember { mutableStateOf(startProduct.takeIf { it != 0L } ?: products.firstOrNull()?.id) }
     LaunchedEffect(products) {
         if (products.none { it.id == productId }) productId = products.firstOrNull()?.id
     }
@@ -81,9 +84,7 @@ fun SequenceShipScreen(
     var noteText by remember { mutableStateOf("") }
     val product = products.firstOrNull { it.id == productId }
     val placeLine = product?.places?.firstOrNull { it.placeId == placeId }
-    var openingText by remember(placeId, productId, state.month, placeLine?.opening) {
-        mutableStateOf(placeLine?.opening?.takeIf { it != 0 }?.toString().orEmpty())
-    }
+    var editingBasics by remember { mutableStateOf(false) }
     val scan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
         query = if (hit != null) "" else code
@@ -155,14 +156,19 @@ fun SequenceShipScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (state.mastersReachable && !state.closed) {
+                            Spacer(Modifier.height(4.dp))
+                            KeyValue("${place.name} 시작재고", formatInt(placeLine?.opening ?: 0))
+                            KeyValue("${place.name} 리미트", limitText(placeLine?.limit, product.safetyStock))
+                            if (placeLine?.low(product.safetyStock) == true) {
+                                Text(
+                                    "현재고가 리미트 이하입니다.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (state.mastersReachable) {
                                 Spacer(Modifier.height(8.dp))
-                                NumberField(openingText, { openingText = it }, "이 서열장 시작재고", integer = true)
-                                TextButton(onClick = {
-                                    val qty = parseCount(openingText)
-                                    if (qty == null) vm.show("시작재고는 0 이상의 정수로 입력하세요")
-                                    else guard { vm.setPlaceOpening(place.id, product.id, qty) }
-                                }) { Text("시작재고 저장") }
+                                GhostButton("기초정보 수정") { guard { editingBasics = true } }
                             }
                             Spacer(Modifier.height(12.dp))
                             DayGrid(state.month.year, state.month.month, days, markedByDay, selectedDay) { day ->
@@ -192,10 +198,27 @@ fun SequenceShipScreen(
                         },
                         trailing = {
                             if (p.id == productId) Text("선택", color = MaterialTheme.colorScheme.primary)
+                            else if (line?.low(p.safetyStock) == true) Text("부족", color = MaterialTheme.colorScheme.error)
                         }
                     )
                 }
             }
+    }
+
+    if (editingBasics && product != null && place != null) {
+        PlaceBasicsDialog(
+            title = "${place.name} · ${shortItemName(product.name)}",
+            opening = placeLine?.opening ?: 0,
+            limit = placeLine?.limit,
+            safetyStock = product.safetyStock,
+            closed = state.closed,
+            onError = vm::show,
+            onDismiss = { editingBasics = false },
+            onSave = { opening, limit ->
+                editingBasics = false
+                vm.savePlaceBasics(place.id, product.id, opening, limit)
+            }
+        )
     }
 
     val day = selectedDay
@@ -230,6 +253,56 @@ fun SequenceShipScreen(
             NumberField(defectText, { defectText = it }, "불량", integer = true)
             TextFieldPlain(noteText, { noteText = it }, "메모")
         }
+    }
+}
+
+private fun limitText(limit: Int?, safetyStock: Int): String = when {
+    limit == null && safetyStock > 0 -> "${formatInt(safetyStock)} (단품 안전재고)"
+    limit == null -> "-"
+    limit == 0 -> "경보 끔"
+    else -> formatInt(limit)
+}
+
+/** 고른 서열장과 단품의 시작재고·리미트. 시작재고는 달마다, 리미트는 달과 상관없이 하나다. */
+@Composable
+private fun PlaceBasicsDialog(
+    title: String,
+    opening: Int,
+    limit: Int?,
+    safetyStock: Int,
+    closed: Boolean,
+    onError: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (Int?, Int?) -> Unit
+) {
+    var openingText by remember { mutableStateOf(opening.takeIf { it != 0 }?.toString().orEmpty()) }
+    var limitText by remember { mutableStateOf(limit?.toString().orEmpty()) }
+    EntryDialog(
+        title = title,
+        locked = null,
+        summary = "",
+        onDismiss = onDismiss,
+        onSave = {
+            val newOpening = parseCount(openingText)
+            val newLimit = parseCount(limitText)
+            if (newOpening == null || newLimit == null) onError("시작재고와 리미트는 0 이상의 정수로 입력하세요")
+            else onSave(newOpening, newLimit.takeIf { limitText.isNotBlank() })
+        }
+    ) {
+        NumberField(limitText, { limitText = it }, "리미트 (이 수량 이하면 경보)", integer = true)
+        Text(
+            (if (safetyStock > 0) "비워 두면 단품 안전재고(${formatInt(safetyStock)})를 따릅니다. " else "비워 두면 경보가 없습니다. ") +
+                "0을 넣으면 이 서열장 경보를 끕니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        NumberField(
+            openingText,
+            { openingText = it },
+            if (closed) "이달 시작재고 (마감된 달)" else "이달 시작재고",
+            enabled = !closed,
+            integer = true
+        )
     }
 }
 

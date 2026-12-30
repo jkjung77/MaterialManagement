@@ -385,10 +385,18 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
             composable(Routes.SEQUENCE_PLACES) {
                 SequencePlacesScreen(state, vm) { nav.popBackStack() }
             }
-            composable(Routes.SEQUENCE_SHIP) {
+            composable(
+                "${Routes.SEQUENCE_SHIP}?product={product}&place={place}",
+                arguments = listOf(
+                    navArgument("product") { type = NavType.LongType; defaultValue = 0L },
+                    navArgument("place") { type = NavType.LongType; defaultValue = 0L }
+                )
+            ) { entry ->
                 SequenceShipScreen(
                     state = state,
                     vm = vm,
+                    startProduct = entry.arguments?.getLong("product") ?: 0L,
+                    startPlace = entry.arguments?.getLong("place") ?: 0L,
                     onBack = { nav.popBackStack() },
                     onPrevMonth = { vm.shiftMonth(-1) },
                     onNextMonth = { vm.shiftMonth(1) }
@@ -411,7 +419,8 @@ private fun MaterialAppRoot(vm: AppViewModel = viewModel()) {
                     kind = entry.arguments?.getString("kind").orEmpty(),
                     onBack = { nav.popBackStack() },
                     onMaterial = { nav.navigate(Routes.materialDetail(it)) },
-                    onProduct = { nav.navigate(Routes.productDetail(it)) }
+                    onProduct = { nav.navigate(Routes.productDetail(it)) },
+                    onSequence = { product, place -> nav.navigate(Routes.sequenceShip(product, place)) }
                 )
             }
             composable(Routes.HISTORY) { HistoryScreen(state, vm) { nav.popBackStack() } }

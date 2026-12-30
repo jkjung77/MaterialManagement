@@ -218,6 +218,18 @@ data class SequencePlaceOpeningEntity(
     val qty: Int
 )
 
+/** 서열장마다 단품별로 정한 리미트. 월과 상관없이 하나다. */
+@Entity(
+    tableName = "sequence_place_limits",
+    indices = [Index(value = ["placeId", "productId"], unique = true)]
+)
+data class SequencePlaceLimitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val placeId: Long,
+    val productId: Long,
+    val qty: Int
+)
+
 @Entity(
     tableName = "finished_support",
     indices = [Index(value = ["finishedGoodId", "productId"], unique = true)]

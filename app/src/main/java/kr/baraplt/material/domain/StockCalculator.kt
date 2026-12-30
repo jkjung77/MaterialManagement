@@ -75,7 +75,7 @@ object StockCalculator {
             left -= take
             PlaceStockLine(
                 place.placeId, place.name, place.opening, place.inbound,
-                place.support, place.defect, place.release, fixed + take, after - take
+                place.support, place.defect, place.release, fixed + take, after - take, place.limit
             )
         }
         return lines to left

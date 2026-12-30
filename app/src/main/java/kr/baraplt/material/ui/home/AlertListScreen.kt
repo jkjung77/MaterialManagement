@@ -27,7 +27,8 @@ fun AlertListScreen(
     kind: String,
     onBack: () -> Unit,
     onMaterial: (Long) -> Unit,
-    onProduct: (Long) -> Unit
+    onProduct: (Long) -> Unit,
+    onSequence: (Long, Long) -> Unit
 ) {
     val ws = state.workspace
     val title = when (kind) {
@@ -58,16 +59,34 @@ fun AlertListScreen(
                 "sequence" -> {
                     val rows = ws?.products?.filter { it.sequenceLow }.orEmpty()
                     if (rows.isEmpty()) {
-                        item { Text("서열 안전재고 이하인 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                        item { Text("서열장 리미트 이하인 단품이 없습니다.", style = MaterialTheme.typography.bodyMedium) }
+                    } else {
+                        item {
+                            Text(
+                                "누르면 그 서열장으로 갑니다. 리미트는 거기서 「기초정보 수정」으로 바꿉니다.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    items(rows, key = { it.id }) { p ->
-                        AppListCard(
-                            title = "NO.${p.codeNo}  ${p.name}",
-                            subtitle = p.places.filter { it.current <= p.safetyStock && (it.opening > 0 || it.inbound > 0) }
-                                .joinToString(" · ") { "${it.name} ${formatInt(it.current)}" }
-                                .ifBlank { "서열 ${formatInt(p.sequence)} · 안전 ${formatInt(p.safetyStock)}" },
-                            onClick = { onProduct(p.id) }
-                        )
+                    rows.forEach { p ->
+                        if (p.places.isEmpty()) {
+                            item(key = p.id) {
+                                AppListCard(
+                                    title = "NO.${p.codeNo}  ${p.name}",
+                                    subtitle = "서열 ${formatInt(p.sequence)} · 안전 ${formatInt(p.safetyStock)}",
+                                    onClick = { onProduct(p.id) }
+                                )
+                            }
+                        }
+                        items(p.lowPlaces, key = { "${p.id}-${it.placeId}" }) { line ->
+                            AppListCard(
+                                title = "NO.${p.codeNo}  ${p.name}",
+                                subtitle = "${line.name} ${formatInt(line.current)} · 리미트 ${formatInt(line.limitOr(p.safetyStock))}" +
+                                    if (line.limit == null) " (단품 안전재고)" else "",
+                                onClick = { onSequence(p.id, line.placeId) }
+                            )
+                        }
                     }
                 }
                 else -> {

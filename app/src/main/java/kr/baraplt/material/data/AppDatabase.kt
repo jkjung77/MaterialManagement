@@ -25,6 +25,7 @@ import kr.baraplt.material.data.dao.SequenceShipmentDao
 import kr.baraplt.material.data.dao.SequenceScrapDao
 import kr.baraplt.material.data.dao.SequencePlaceDao
 import kr.baraplt.material.data.dao.SequenceDayDao
+import kr.baraplt.material.data.dao.SequencePlaceLimitDao
 import kr.baraplt.material.data.dao.SequencePlaceOpeningDao
 import kr.baraplt.material.data.dao.SupportDao
 import kr.baraplt.material.data.entity.DailyProductionEntity
@@ -44,6 +45,7 @@ import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
 import kr.baraplt.material.data.entity.SequencePlaceEntity
 import kr.baraplt.material.data.entity.SequenceDayEntity
+import kr.baraplt.material.data.entity.SequencePlaceLimitEntity
 import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.FinishedSupportEntity
 
@@ -67,9 +69,10 @@ import kr.baraplt.material.data.entity.FinishedSupportEntity
         FinishedSupportEntity::class,
         SequencePlaceEntity::class,
         SequenceDayEntity::class,
-        SequencePlaceOpeningEntity::class
+        SequencePlaceOpeningEntity::class,
+        SequencePlaceLimitEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -91,15 +94,29 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sequencePlaces(): SequencePlaceDao
     abstract fun sequenceDays(): SequenceDayDao
     abstract fun sequencePlaceOpenings(): SequencePlaceOpeningDao
+    abstract fun sequencePlaceLimits(): SequencePlaceLimitDao
     abstract fun support(): SupportDao
 
     companion object {
         fun create(context: Context, workspaceId: String): AppDatabase {
             val fileName = resolveFileName(context, workspaceId)
             return Room.databaseBuilder(context, AppDatabase::class.java, fileName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .fallbackToDestructiveMigration()
                 .build()
+        }
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sequence_place_limits` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`placeId` INTEGER NOT NULL, `productId` INTEGER NOT NULL, `qty` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sequence_place_limits_placeId_productId` " +
+                        "ON `sequence_place_limits` (`placeId`, `productId`)"
+                )
+            }
         }
 
         private val MIGRATION_8_9 = object : Migration(8, 9) {

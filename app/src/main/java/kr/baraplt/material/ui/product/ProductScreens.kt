@@ -171,7 +171,8 @@ fun ProductDetailScreen(
                     for (place in p.places) {
                         KeyValue(
                             place.name,
-                            "현재 ${place.current} · 입고 ${place.inbound} · 반출 ${place.release} · 지원 ${place.support} · 불량 ${place.defect}"
+                            "현재 ${place.current} · 입고 ${place.inbound} · 반출 ${place.release} · 지원 ${place.support} · 불량 ${place.defect}" +
+                                (place.limit?.let { " · 리미트 ${formatInt(it)}" } ?: "")
                         )
                     }
                     KeyValue("안전재고", if (p.safetyStock > 0) formatInt(p.safetyStock) else "-")
@@ -316,7 +317,7 @@ fun ProductEditScreen(
                 ) }
             item {
                 Text(
-                    "서열 시작재고는 단품출고에서 서열장별로 넣습니다.",
+                    "안전재고는 사내 재고 기준입니다. 서열장별 리미트와 시작재고는 단품출고(서열)의 「기초정보 수정」에서 넣습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

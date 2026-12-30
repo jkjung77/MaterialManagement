@@ -217,6 +217,19 @@ async def lifespan(app: FastAPI):
             )
             """
         )
+        # 서열장마다 단품별로 정한 리미트. 줄이 없으면 단품 안전재고를 따르고, 0이면 경보를 끈 것이다.
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sequence_place_limits (
+                id BIGSERIAL PRIMARY KEY,
+                workspace_id BIGINT NOT NULL REFERENCES workspaces(id),
+                place_id BIGINT NOT NULL REFERENCES sequence_places(id) ON DELETE CASCADE,
+                product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                qty INT NOT NULL,
+                UNIQUE (workspace_id, place_id, product_id)
+            )
+            """
+        )
         await _migrate_legacy_sequence(conn)
         await conn.execute(
             """
@@ -236,7 +249,7 @@ async def lifespan(app: FastAPI):
 
 
 # 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
-VERSION = "1.1.54"
+VERSION = "1.1.55"
 
 
 def _build_id() -> str:
@@ -1039,6 +1052,10 @@ async def snapshot(request: Request, yearMonth: str = ""):
         "SELECT * FROM sequence_place_openings WHERE workspace_id = $1",
         wid,
     )
+    sequence_place_limits = await pool.fetch(
+        "SELECT id, place_id, product_id, qty FROM sequence_place_limits WHERE workspace_id = $1",
+        wid,
+    )
     closed = any(r["year_month"] == yearMonth for r in closes)
     raw_labels = await pool.fetchval("SELECT screen_labels FROM workspaces WHERE id = $1", wid)
     try:
@@ -1166,6 +1183,10 @@ async def snapshot(request: Request, yearMonth: str = ""):
                 "qty": r["qty"],
             }
             for r in sequence_place_openings
+        ],
+        "sequencePlaceLimits": [
+            {"id": r["id"], "placeId": r["place_id"], "productId": r["product_id"], "qty": r["qty"]}
+            for r in sequence_place_limits
         ],
         "monthlyPlans": [
             {"id": r["id"], "finishedGoodId": r["finished_good_id"], "yearMonth": r["year_month"], "qty": r["qty"]}
@@ -1457,6 +1478,9 @@ async def push(request: Request):
                     remapped["productId"] = maps["products"][old]
                 result = await _accept_sequence_scrap(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
+            for item in body.get("placeLimits") or []:
+                result = await _accept_place_limit(conn, user, item)
+                (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("sequenceDays") or []:
                 remapped = dict(item)
                 old = int(item.get("productId") or 0)
@@ -1529,6 +1553,7 @@ async def import_backup(request: Request):
             await _insert_sequence_place_openings(
                 conn, wid, bundle.get("sequencePlaceOpenings") or [], prod_map, place_map
             )
+            await _insert_place_limits(conn, wid, bundle.get("sequencePlaceLimits") or [], prod_map, place_map)
             await _insert_closes(conn, wid, user, bundle.get("closes") or [])
     return ok(
         {
@@ -2482,6 +2507,56 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
         inbound, support, defect, release, note, now_ms(), user["id"],
     )
     return {"clientUid": uid, "serverId": row["id"]}
+
+
+async def _accept_place_limit(conn, user, item) -> dict[str, Any]:
+    """서열장 한 곳, 단품 하나의 리미트. qty가 없으면 정한 값을 지워 단품 안전재고를 따르게 한다."""
+    uid = str(item.get("clientUid") or "").strip()
+    if not uid:
+        return {"clientUid": uid, "code": "VALIDATION", "message": "clientUid가 필요합니다"}
+    if not can_edit_masters(user):
+        return reject_record(uid, "서열장 리미트는 관리자 암호를 넣은 뒤 고칠 수 있습니다")
+    wid = user["workspace_id"]
+    place_id = await conn.fetchval(
+        "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2",
+        wid,
+        str(item.get("placeName") or "").strip(),
+    )
+    if place_id is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "서열장이 없습니다"}
+    pid = await conn.fetchval(
+        "SELECT id FROM products WHERE workspace_id = $1 AND code_no = $2", wid, int(item.get("codeNo") or 0)
+    )
+    if pid is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "단품이 없습니다"}
+    if item.get("qty") is None:
+        await conn.execute(
+            "DELETE FROM sequence_place_limits WHERE workspace_id = $1 AND place_id = $2 AND product_id = $3",
+            wid,
+            place_id,
+            pid,
+        )
+        return {"clientUid": uid, "serverId": 0}
+    return {"clientUid": uid, "serverId": await _save_place_limit(conn, wid, place_id, pid, item["qty"])}
+
+
+async def _save_place_limit(conn, wid, place_id, pid, qty) -> int:
+    return await conn.fetchval(
+        "INSERT INTO sequence_place_limits (workspace_id, place_id, product_id, qty) VALUES ($1,$2,$3,$4) "
+        "ON CONFLICT (workspace_id, place_id, product_id) DO UPDATE SET qty = EXCLUDED.qty RETURNING id",
+        wid,
+        place_id,
+        pid,
+        max(0, int(qty or 0)),
+    )
+
+
+async def _insert_place_limits(conn, wid, items, prod_map, place_map):
+    for item in items:
+        pid = prod_map.get(_id(item, "productId"))
+        place_id = place_map.get(_id(item, "placeId"))
+        if pid and place_id:
+            await _save_place_limit(conn, wid, place_id, pid, item.get("qty"))
 
 
 async def _migrate_legacy_sequence(conn):

@@ -15,6 +15,7 @@ import kr.baraplt.material.data.entity.SequenceShipmentEntity
 import kr.baraplt.material.data.entity.SequenceScrapEntity
 import kr.baraplt.material.data.entity.SequencePlaceEntity
 import kr.baraplt.material.data.entity.SequenceDayEntity
+import kr.baraplt.material.data.entity.SequencePlaceLimitEntity
 import kr.baraplt.material.data.entity.SequencePlaceOpeningEntity
 import kr.baraplt.material.data.entity.FinishedSupportEntity
 import kr.baraplt.material.data.entity.MaterialEntity
@@ -64,6 +65,7 @@ class AppRepository(private val db: AppDatabase) {
     fun observeSequencePlaces() = db.sequencePlaces().observeAll()
     fun observeSequenceDays(month: YearMonthKey) = db.sequenceDays().observeMonth(month.value)
     fun observeSequencePlaceOpenings(month: YearMonthKey) = db.sequencePlaceOpenings().observeMonth(month.value)
+    fun observeSequencePlaceLimits() = db.sequencePlaceLimits().observeAll()
     fun observeSupport() = db.support().observeAll()
 
     suspend fun buildWorkspace(month: YearMonthKey): Workspace {
@@ -90,7 +92,7 @@ class AppRepository(private val db: AppDatabase) {
             month, materials, products, finished, bom, comps,
             prod, moves, openings, productPlans, finishedPlans, closed,
             productOpenings, finishedOutput, support, sequenceShipments, sequenceScraps,
-            sequencePlaces, sequenceDays, placeOpenings
+            sequencePlaces, sequenceDays, placeOpenings, db.sequencePlaceLimits().getAll()
         )
     }
 
@@ -114,7 +116,8 @@ class AppRepository(private val db: AppDatabase) {
         sequenceScraps: List<SequenceScrapEntity> = emptyList(),
         sequencePlaces: List<SequencePlaceEntity> = emptyList(),
         sequenceDays: List<SequenceDayEntity> = emptyList(),
-        placeOpenings: List<SequencePlaceOpeningEntity> = emptyList()
+        placeOpenings: List<SequencePlaceOpeningEntity> = emptyList(),
+        placeLimits: List<SequencePlaceLimitEntity> = emptyList()
     ): Workspace {
         val openingMap = openings.associate { it.materialId to it.qty }
         val producedByProduct = production.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.qty } }
@@ -149,6 +152,7 @@ class AppRepository(private val db: AppDatabase) {
         val productOpeningMap = productOpenings.associate { it.productId to it.qty }
         val sequenceOpeningMap = productOpenings.associate { it.productId to it.sequenceQty }
         val openingByPlace = placeOpenings.associate { (it.placeId to it.productId) to it.qty }
+        val limitByPlace = placeLimits.associate { (it.placeId to it.productId) to it.qty }
         val bomByProduct = bom.groupBy { it.productId }
         val usage = StockCalculator.explodeUsage(
             producedByProduct,
@@ -215,7 +219,8 @@ class AppRepository(private val db: AppDatabase) {
                         inbound = mine.sumOf { it.inbound },
                         support = mine.sumOf { it.supportQty },
                         defect = mine.sumOf { it.defect },
-                        release = mine.sumOf { it.releaseQty }
+                        release = mine.sumOf { it.releaseQty },
+                        limit = limitByPlace[place.id to p.id]
                     )
                 }
                 val assigned = mutableMapOf<Long, Int>()
@@ -408,6 +413,7 @@ class AppRepository(private val db: AppDatabase) {
         db.sequenceScraps().deleteForProduct(id)
         db.sequenceDays().deleteForProduct(id)
         db.sequencePlaceOpenings().deleteForProduct(id)
+        db.sequencePlaceLimits().deleteForProduct(id)
         db.products().deleteById(id)
         null
     }
@@ -597,6 +603,7 @@ class AppRepository(private val db: AppDatabase) {
         if (db.sequenceDays().countForPlace(id) > 0) return@withTransaction "이 서열장 입고·지원·불량을 먼저 지우세요"
         if (db.sequencePlaceOpenings().countForPlace(id) > 0) return@withTransaction "이 서열장 시작재고를 먼저 0으로 고치세요"
         db.sequencePlaceOpenings().deleteForPlace(id)
+        db.sequencePlaceLimits().deleteForPlace(id)
         db.sequencePlaces().delete(id)
         null
     }
@@ -645,6 +652,16 @@ class AppRepository(private val db: AppDatabase) {
                 qty = qty
             )
         )
+    }
+
+    /** [qty]가 null이면 정한 리미트를 지우고 단품 안전재고를 따른다. */
+    suspend fun setPlaceLimit(placeId: Long, productId: Long, qty: Int?) = db.withTransaction {
+        db.sequencePlaceLimits().delete(placeId, productId)
+        if (qty != null) {
+            db.sequencePlaceLimits().upsertAll(
+                listOf(SequencePlaceLimitEntity(placeId = placeId, productId = productId, qty = qty.coerceAtLeast(0)))
+            )
+        }
     }
 
     suspend fun addMovement(item: StockMovementEntity) {
@@ -790,7 +807,8 @@ class AppRepository(private val db: AppDatabase) {
         finishedSupport = db.support().getAll(),
         sequencePlaces = db.sequencePlaces().getAll(),
         sequenceDays = db.sequenceDays().getAll(),
-        sequencePlaceOpenings = db.sequencePlaceOpenings().getAll()
+        sequencePlaceOpenings = db.sequencePlaceOpenings().getAll(),
+        sequencePlaceLimits = db.sequencePlaceLimits().getAll()
         )
     }
 
@@ -809,7 +827,7 @@ class AppRepository(private val db: AppDatabase) {
             "product_bom", "daily_production", "product_plans", "finished_goods",
             "finished_composition", "finished_support", "finished_production", "monthly_plans",
             "month_closes", "sequence_shipments", "sequence_scraps",
-            "sequence_days", "sequence_place_openings", "sequence_places"
+            "sequence_days", "sequence_place_openings", "sequence_place_limits", "sequence_places"
         )
     }
 
@@ -833,6 +851,7 @@ class AppRepository(private val db: AppDatabase) {
         if (bundle.sequencePlaces.isNotEmpty()) db.sequencePlaces().upsertAll(bundle.sequencePlaces)
         if (bundle.sequenceDays.isNotEmpty()) db.sequenceDays().upsertAll(bundle.sequenceDays)
         if (bundle.sequencePlaceOpenings.isNotEmpty()) db.sequencePlaceOpenings().upsertAll(bundle.sequencePlaceOpenings)
+        if (bundle.sequencePlaceLimits.isNotEmpty()) db.sequencePlaceLimits().upsertAll(bundle.sequencePlaceLimits)
         foldLegacySequence()
     }
 
@@ -923,5 +942,6 @@ data class BackupBundle(
     val finishedSupport: List<FinishedSupportEntity> = emptyList(),
     val sequencePlaces: List<SequencePlaceEntity> = emptyList(),
     val sequenceDays: List<SequenceDayEntity> = emptyList(),
-    val sequencePlaceOpenings: List<SequencePlaceOpeningEntity> = emptyList()
+    val sequencePlaceOpenings: List<SequencePlaceOpeningEntity> = emptyList(),
+    val sequencePlaceLimits: List<SequencePlaceLimitEntity> = emptyList()
 )
