@@ -30,6 +30,7 @@ import kr.baraplt.material.data.XlsxReader
 import kr.baraplt.material.domain.BomImport
 import kr.baraplt.material.data.sync.MadeLinkSync
 import kr.baraplt.material.data.sync.PendingAfterImport
+import kr.baraplt.material.data.sync.MasterEdits
 import kr.baraplt.material.data.sync.OpeningEdits
 import kr.baraplt.material.data.sync.PendingQueue
 import kr.baraplt.material.data.sync.SyncCoordinator
@@ -569,7 +570,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         photoEpoch.value = photoEpoch.value + 1
     }
 
-    suspend fun saveMaterial(item: MaterialEntity, opening: Double?, photo: ItemPhotoEdit? = null): Boolean {
+    /** [opened]는 수정 화면을 열었을 때의 값이다. 손대지 않은 칸과 시작재고(null)는 지금 저장된 값을 지킨다. */
+    suspend fun saveMaterial(
+        item: MaterialEntity,
+        opening: Double?,
+        photo: ItemPhotoEdit? = null,
+        opened: MaterialEntity? = null
+    ): Boolean {
         if (!uiState.value.canEditMasters) {
             show(NO_MASTERS)
             return false
@@ -584,8 +591,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val saved = runCatching {
             LocalWrites.run {
                 val now = if (item.id == 0L) 0L else materialIdNow(item.id) ?: return@run false
-                trackOpenings {
-                    val id = repo.saveMaterial(item.copy(id = now))
+                trackEdits {
+                    val id = repo.saveMaterial(item.copy(id = now), opened)
                     if (opening != null && !closed) repo.setOpening(id, month, opening)
                 }
                 settings.markMastersDirty()
@@ -617,8 +624,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = materialIdNow(id) ?: return@run GONE
                 repo.deleteMaterial(now).also {
                     if (it == null) {
-                        settings.editPending { pending -> PendingQueue.dropSettings(pending, materialNo = mat?.codeNo ?: 0) }
-                        settings.enqueue(SyncCoordinator.deleteMaterial(now, mat?.codeNo ?: 0))
+                        settings.enqueue(SyncCoordinator.deleteMaterial(now, dropWaiting(MasterEdits.MATERIAL, mat?.codeNo ?: 0)))
                     }
                 }
             }
@@ -637,14 +643,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** [opened]는 수정 화면을 열었을 때의 값이다. null인 [bom], [plan], [opening]은 손대지 않은 것이다. */
     fun saveProduct(
         item: ProductEntity,
-        bom: List<ProductBomEntity>,
+        bom: List<ProductBomEntity>?,
         plan: Int?,
         photo: ItemPhotoEdit? = null,
         opening: Int? = null,
         sequenceOpening: Int? = null,
         asMaterial: Boolean = false,
+        opened: ProductEntity? = null,
         onDone: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -653,7 +661,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            if (bom.size > 30) {
+            if (bom.orEmpty().size > 30) {
                 show("투입자재는 30개까지입니다")
                 onDone(false)
                 return@launch
@@ -666,7 +674,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val state = uiState.value
             val made = state.workspace?.products?.firstOrNull { it.id == item.id }?.madeMaterialId ?: 0L
-            if (made != 0L && bom.any { it.materialId == made }) {
+            if (made != 0L && bom.orEmpty().any { it.materialId == made }) {
                 show("이 단품을 생산하면 입고되는 자재는 투입자재에 넣을 수 없습니다")
                 onDone(false)
                 return@launch
@@ -675,9 +683,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val saved = runCatching {
                 LocalWrites.run {
                     val now = if (item.id == 0L) 0L else productIdNow(item.id) ?: return@run false
-                    val lines = bom.map { it.copy(materialId = materialIdNow(it.materialId) ?: return@run false) }
-                    trackOpenings {
-                        val id = repo.saveProduct(item.copy(id = now), lines)
+                    val lines = bom?.map { it.copy(materialId = materialIdNow(it.materialId) ?: return@run false) }
+                    trackEdits {
+                        val id = repo.saveProduct(item.copy(id = now), lines, opened)
                         if (!state.closed) {
                             if (plan != null) repo.setProductPlan(id, state.month, plan)
                             if (opening != null || sequenceOpening != null) {
@@ -694,7 +702,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                     codeNo = 0,
                                     name = item.name,
                                     unit = "ea",
-                                    unitPrice = bom.sumOf { it.usQty * (prices[it.materialId] ?: 0.0) },
+                                    unitPrice = bom.orEmpty().sumOf { it.usQty * (prices[it.materialId] ?: 0.0) },
                                     safetyStock = item.safetyStock.toDouble()
                                 )
                                 linkErr = repo.linkMadeMaterial(id, null, draft, "${state.month.value}-01", moveOpening = true)
@@ -746,7 +754,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> LocalWrites.run {
                     val now = productIdNow(productId) ?: return@run GONE
                     val target = if (materialId == null) null else materialIdNow(materialId) ?: return@run GONE
-                    trackOpenings { repo.linkMadeMaterial(now, target, draft, from, moveOpening) }.also {
+                    trackEdits { repo.linkMadeMaterial(now, target, draft, from, moveOpening) }.also {
                         if (it == null) markLinkEdited(state, productId)
                     }
                 }
@@ -757,13 +765,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 저장하면서 바뀐 시작재고를 보낼 것으로 남긴다. LocalWrites 안에서만 부른다. */
-    private suspend fun <T> trackOpenings(save: suspend () -> T): T {
+    /** 저장하면서 바뀐 기초정보와 시작재고를 보낼 것으로 남긴다. LocalWrites 안에서만 부른다. */
+    private suspend fun <T> trackEdits(save: suspend () -> T): T {
         val before = repo.exportBundle()
         val result = save()
-        val edits = OpeningEdits.changed(before, repo.exportBundle())
-        if (edits.isNotEmpty()) settings.editPending { pending -> edits.forEach(pending::put); pending }
+        val after = repo.exportBundle()
+        val masters = MasterEdits.changed(before, after)
+        val openings = OpeningEdits.changed(before, after)
+        if (masters.isNotEmpty() || openings.isNotEmpty()) {
+            settings.editPending { pending -> MasterEdits.record(pending, masters).also { queue -> openings.forEach(queue::put) } }
+        }
         return result
+    }
+
+    /** 지운 항목에 걸린 대기 설정을 빼고, 서버가 아는 번호를 돌려준다. */
+    private suspend fun dropWaiting(target: String, codeNo: Int): Int {
+        var known = codeNo
+        settings.editPending { pending ->
+            known = MasterEdits.serverNo(pending, target, codeNo)
+            PendingQueue.dropSettings(pending, target = target, codeNo = codeNo)
+        }
+        return known
     }
 
     private suspend fun markLinkEdited(state: AppUiState, productId: Long) {
@@ -802,8 +824,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = productIdNow(id) ?: return@run GONE
                 repo.deleteProduct(now).also {
                     if (it == null) {
-                        settings.editPending { pending -> PendingQueue.dropSettings(pending, productNo = product?.codeNo ?: 0) }
-                        settings.enqueue(SyncCoordinator.deleteProduct(now, product?.codeNo ?: 0))
+                        settings.enqueue(SyncCoordinator.deleteProduct(now, dropWaiting(MasterEdits.PRODUCT, product?.codeNo ?: 0)))
                     }
                 }
             }
@@ -822,11 +843,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** [opened]는 수정 화면을 열었을 때의 값이다. null인 [lines], [plan], [support]는 손대지 않은 것이다. */
     fun saveFinished(
         item: FinishedGoodEntity,
-        lines: List<Triple<Long, Int, Long>>,
+        lines: List<Triple<Long, Int, Long>>?,
         plan: Int?,
-        support: List<Pair<Long, Int>> = emptyList(),
+        support: List<Pair<Long, Int>>? = null,
+        opened: FinishedGoodEntity? = null,
         onDone: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -835,22 +858,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
                 return@launch
             }
-            if (lines.size > 30) {
+            if (lines.orEmpty().size > 30) {
                 show("완제품 구성 단품은 30개까지입니다")
                 onDone(false)
                 return@launch
             }
-            if (lines.isNotEmpty() && lines.any { it.third == 0L }) {
+            if (lines.orEmpty().any { it.third == 0L }) {
                 show("구성 단품마다 빠질 서열장을 고르세요")
                 onDone(false)
                 return@launch
             }
-            if (support.size > 30) {
+            if (support.orEmpty().size > 30) {
                 show("단품지원은 30개까지입니다")
                 onDone(false)
                 return@launch
             }
-            val used = lines.map { it.first } + support.map { it.first }
+            val used = lines.orEmpty().map { it.first } + support.orEmpty().map { it.first }
             val part = uiState.value.workspace?.products?.firstOrNull { it.id in used && it.madeMaterialId != 0L }
             if (part != null) {
                 show("「${part.name}」 단품은 생산하면 자재로 들어가서 완제품에 넣을 수 없습니다. 복사해서 완제품용 단품을 따로 만드세요")
@@ -867,16 +890,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val saved = runCatching {
                 LocalWrites.run {
                     val now = if (item.id == 0L) 0L else finishedIdNow(item.id) ?: return@run false
-                    val parts = lines.map { (pid, qty, placeId) ->
+                    val parts = lines?.map { (pid, qty, placeId) ->
                         Triple(
                             productIdNow(pid) ?: return@run false,
                             qty,
                             if (placeId == 0L) 0L else placeIdNow(placeId) ?: return@run false
                         )
                     }
-                    val helps = support.map { (pid, qty) -> (productIdNow(pid) ?: return@run false) to qty }
-                    val id = repo.saveFinished(item.copy(id = now), parts, helps)
-                    if (plan != null && !state.closed) repo.setFinishedPlan(id, state.month, plan)
+                    val helps = support?.map { (pid, qty) -> (productIdNow(pid) ?: return@run false) to qty }
+                    trackEdits {
+                        val id = repo.saveFinished(item.copy(id = now), parts, helps, opened)
+                        if (plan != null && !state.closed) repo.setFinishedPlan(id, state.month, plan)
+                    }
                     settings.markMastersDirty()
                     true
                 }
@@ -931,7 +956,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val old = uiState.value.workspace?.sequencePlaces?.firstOrNull { it.id == id }?.name
             val err = LocalWrites.run {
                 val now = if (id == 0L) 0L else placeIdNow(id) ?: return@run GONE
-                repo.saveSequencePlace(clean, now).also {
+                trackEdits { repo.saveSequencePlace(clean, now) }.also {
                     if (it != null) return@also
                     if (old != null && old != clean) {
                         settings.editPending { queue ->
@@ -1009,7 +1034,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val place = placeIdNow(placeId) ?: return@run false
                 val product = productIdNow(productId) ?: return@run false
                 if (newOpening != null) {
-                    trackOpenings { repo.setPlaceOpening(place, product, state.month, newOpening) }
+                    trackEdits { repo.setPlaceOpening(place, product, state.month, newOpening) }
                     settings.markMastersDirty()
                 }
                 if (limitChanged) {
@@ -1087,7 +1112,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val err = LocalWrites.run {
                 val now = finishedIdNow(id) ?: return@run GONE
                 repo.deleteFinished(now).also {
-                    if (it == null) settings.enqueue(SyncCoordinator.deleteFinished(now, item?.codeNo ?: 0))
+                    if (it == null) {
+                        settings.enqueue(SyncCoordinator.deleteFinished(now, dropWaiting(MasterEdits.FINISHED, item?.codeNo ?: 0)))
+                    }
                 }
             }
             if (err != null) {
@@ -1255,7 +1282,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val saved = LocalWrites.run {
                 val now = productIdNow(productId) ?: return@run false
-                repo.setProductPlan(now, state.month, qty)
+                trackEdits { repo.setProductPlan(now, state.month, qty) }
                 settings.markMastersDirty()
                 true
             }
@@ -1379,6 +1406,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             LocalWrites.run {
                 repo.seedSample()
                 settings.enqueue(OpeningEdits.all())
+                settings.enqueue(MasterEdits.all())
                 settings.markMastersDirty()
             }
             settings.setWorkingMonth(YearMonthKey(2026, 8))
@@ -1416,7 +1444,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (plan.changes.isEmpty()) return@launch
             runCatching {
                 LocalWrites.run {
-                    repo.applyBomImport(plan.changes)
+                    trackEdits { repo.applyBomImport(plan.changes) }
                     settings.markMastersDirty()
                 }
             }
@@ -1441,6 +1469,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val linked = MadeLinkSync.linkedCodes(repo.exportBundle()) + MadeLinkSync.linkedCodes(bundle)
                     repo.restoreBundle(bundle)
                     settings.enqueue(OpeningEdits.all())
+                    settings.enqueue(MasterEdits.all())
                     linked.forEach { settings.enqueue(MadeLinkSync.edit(it)) }
                     val placeName = bundle.sequencePlaces.associate { it.id to it.name }
                     val codeNo = bundle.products.associate { it.id to it.codeNo }

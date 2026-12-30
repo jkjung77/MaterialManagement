@@ -201,7 +201,8 @@ class SyncCoordinator(
         try {
             if (!linked()) stop(NOT_LINKED)
             checkWorkspace()
-            if (settings.takeUntrackedOpenings()) settings.enqueue(OpeningEdits.all())
+            if (settings.takeUntracked(SettingsStore.OPENINGS)) settings.enqueue(OpeningEdits.all())
+            if (settings.takeUntracked(SettingsStore.MASTERS)) settings.enqueue(MasterEdits.all())
             block()
         } catch (e: Stop) {
             e.outcome
@@ -297,11 +298,10 @@ class SyncCoordinator(
     private suspend fun sendPush(
         out: Outbox,
         includeMasters: Boolean,
-        mergePlaces: Boolean = false,
         discardLockedMasters: Boolean = false
     ) {
         val dirtyStamp = settings.mastersDirtyAt()
-        val body = buildPush(out.pending, includeMasters, mergePlaces)
+        val body = buildPush(out.pending, includeMasters)
         if (body.length() == 0) return
         val data = when (val pushed = send { api.push(it, body) }) {
             is ApiResult.Err -> stop(pushed)
@@ -309,7 +309,8 @@ class SyncCoordinator(
         }
         out.sent = true
         // 서버 쪽 수정 시간이 먼저 끝났으면 기초정보만 빠지고 성공한다. 그때는 다시 보낼 것으로 남긴다.
-        val mastersApplied = includeMasters && data.optBoolean("mastersApplied", true)
+        // 고친 칸만 받는 것을 모르는 서버면 masterEdits가 없다. 그때도 지우지 않고 남긴다.
+        val mastersApplied = includeMasters && data.optBoolean("mastersApplied", true) && data.optBoolean("masterEdits")
         if (mastersApplied) {
             settings.clearMastersDirty(dirtyStamp)
             out.links = MadeLinkSync.edits(out.pending)
@@ -324,8 +325,12 @@ class SyncCoordinator(
         val before = out.items()
         var next = PendingAfterImport.dropAccepted(out.pending, data.optJSONArray("accepted"))
         next = PendingAfterImport.dropAccepted(next, JSONArray(refused))
-        if (mastersApplied) next = PendingAfterImport.dropKinds(next, setOf(PLACE_EDIT, OpeningEdits.ALL))
+        if (mastersApplied) next = PendingAfterImport.dropKinds(next, setOf(PLACE_EDIT, OpeningEdits.ALL, MasterEdits.KIND, MasterEdits.ALL))
         commit(out, next)
+        data.optJSONArray("notices")?.optString(0)?.takeIf { it.isNotBlank() }?.let {
+            out.warn(it)
+            out.restore = true
+        }
         refused.firstOrNull()?.let {
             out.warn(PendingAfterImport.describe(it, before) + " 이 항목은 서버에 저장되지 않았습니다")
             out.restore = true
@@ -387,7 +392,6 @@ class SyncCoordinator(
         sendPush(
             out,
             includeMasters = dirty && mastersOpen,
-            mergePlaces = mastersOpen && hasPlaceMissingIn(snap),
             discardLockedMasters = discardLockedMasters
         )
         sendExtras(out, out.items().filter { it.optString("kind") in EXTRA_KINDS })
@@ -417,7 +421,7 @@ class SyncCoordinator(
             if (!changed) {
                 if (lockedStamp > 0L) {
                     settings.clearMastersDirty(lockedStamp)
-                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT, MadeLinkSync.KIND, OpeningEdits.KIND, OpeningEdits.ALL)) }
+                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT, MadeLinkSync.KIND, OpeningEdits.KIND, OpeningEdits.ALL, MasterEdits.KIND, MasterEdits.ALL)) }
                 } else if (!linksKnown) {
                     holdLinks()
                 }
@@ -465,12 +469,6 @@ class SyncCoordinator(
     private fun materialCount(snap: JSONObject): Int = snap.optJSONArray("materials")?.length() ?: 0
 
     private fun isEmpty(snap: JSONObject): Boolean = materialCount(snap) == 0
-
-    /** 예전 서버는 서열장 이름을 모르고 성공으로 응답했다. 서버에 없는 이름이 있을 때만 다시 보낸다. */
-    private suspend fun hasPlaceMissingIn(snap: JSONObject): Boolean {
-        val known = (snap.optJSONArray("sequencePlaces") ?: JSONArray()).toObjList().map { it.optString("name") }.toSet()
-        return db().sequencePlaceNames().any { it !in known }
-    }
 
     private suspend fun withPhotos(message: String): String {
         val extra = syncPhotos(settings.access.first().mastersOpen())
@@ -686,34 +684,42 @@ class SyncCoordinator(
         }
     }
 
-    private suspend fun buildPush(pending: JSONArray, includeMasters: Boolean, mergePlaces: Boolean): JSONObject {
+    private suspend fun buildPush(pending: JSONArray, includeMasters: Boolean): JSONObject {
         val body = JSONObject()
         val items = pending.toObjList()
         PUSH_KEYS.forEach { (kind, key) ->
             val mine = items.filter { it.optString("kind") == kind }
             if (mine.isNotEmpty()) body.put(key, JSONArray(mine))
         }
-        if (!includeMasters && !mergePlaces) return body
+        if (!includeMasters) return body
         val local = db().exportBundle()
         val json = JSONObject(BackupIo.toJson(local))
-        if (includeMasters) {
+        val allMasters = items.any { it.optString("kind") == MasterEdits.ALL }
+        if (allMasters) {
             MASTER_KEYS.forEach { body.put(it, json.optJSONArray(it) ?: JSONArray()) }
             MadeLinkSync.stamp(body.getJSONArray("products"), MadeLinkSync.codes(pending))
-            val edits = items.filter { it.optString("kind") == PLACE_EDIT }
-            if (edits.isNotEmpty()) body.put("sequencePlaceEdits", JSONArray(edits))
-            val openings = items.filter { it.optString("kind") == OpeningEdits.KIND }
-            if (openings.isNotEmpty()) body.put("openingEdits", JSONArray(openings))
-            val allOpenings = items.any { it.optString("kind") == OpeningEdits.ALL }
-            if (allOpenings) OPENING_KEYS.forEach { body.put(it, json.optJSONArray(it) ?: JSONArray()) }
-            if (local.sequencePlaces.isNotEmpty()) {
-                body.put("sequencePlaces", json.optJSONArray("sequencePlaces") ?: JSONArray())
-                if (allOpenings) body.put("sequencePlaceOpenings", placeOpeningsForSync(local))
-                // 지운 서열장은 따로 알린다. 이 폰이 아직 모르는 서열장을 서버에서 지우지 않게 한다.
-                else body.put("sequencePlacesMerge", true)
-            }
+            body.put("masterEdits", JSONObject())
         } else {
-            body.put("sequencePlacesMerge", true)
-            body.put("sequencePlaces", json.optJSONArray("sequencePlaces") ?: JSONArray())
+            body.put("masterEdits", MasterEdits.body(pending, local))
+        }
+        val edits = items.filter { it.optString("kind") == PLACE_EDIT }
+        if (edits.isNotEmpty()) body.put("sequencePlaceEdits", JSONArray(edits))
+        val openings = items.filter { it.optString("kind") == OpeningEdits.KIND }
+        if (openings.isNotEmpty()) body.put("openingEdits", JSONArray(openings))
+        val allOpenings = items.any { it.optString("kind") == OpeningEdits.ALL }
+        if (allOpenings) {
+            // 통째로 보낸 시작재고는 자재·단품 줄이 함께 있어야 서버가 주인을 찾는다.
+            (OPENING_KEYS + listOf("materials", "products")).forEach { body.put(it, json.optJSONArray(it) ?: JSONArray()) }
+            MadeLinkSync.stamp(body.getJSONArray("products"), MadeLinkSync.codes(pending))
+        }
+        // 새로 넣은 서열장만 보낸다. 가진 것을 다 보내면 다른 폰이 지우거나 이름을 바꾼 서열장이 되살아난다.
+        val names = MasterEdits.places(pending)
+        val places = (json.optJSONArray("sequencePlaces") ?: JSONArray()).toObjList()
+            .filter { allOpenings || allMasters || it.optString("name") in names }
+        if (places.isNotEmpty()) {
+            body.put("sequencePlaces", JSONArray(places))
+            if (allOpenings) body.put("sequencePlaceOpenings", placeOpeningsForSync(local))
+            else body.put("sequencePlacesMerge", true)
         }
         return body
     }
@@ -801,7 +807,9 @@ class SyncCoordinator(
             "delete_finished",
             PLACE_EDIT,
             OpeningEdits.KIND,
-            OpeningEdits.ALL
+            OpeningEdits.ALL,
+            MasterEdits.KIND,
+            MasterEdits.ALL
         )
 
         private val DELETE_KINDS = setOf(

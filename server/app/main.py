@@ -249,7 +249,7 @@ async def lifespan(app: FastAPI):
 
 
 # 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
-VERSION = "1.1.57"
+VERSION = "1.1.58"
 
 
 def _build_id() -> str:
@@ -1409,15 +1409,19 @@ async def push(request: Request):
     pool: asyncpg.Pool = request.app.state.pool
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
+    notices: list[str] = []
 
     async with pool.acquire() as conn:
         async with conn.transaction():
             maps = {"materials": {}, "products": {}, "finished": {}, "materialCodes": {}, "productCodes": {}}
             if can_edit_masters(user):
                 maps = await _upsert_masters(conn, user["workspace_id"], body)
+                if body.get("masterEdits") is not None:
+                    notices = await _apply_master_edits(conn, user["workspace_id"], body["masterEdits"], maps)
                 # 권한이 없으면 답하지 않는다. 폰은 기초정보와 함께 두었다가 관리자 암호를 넣은 뒤 다시 보낸다.
                 for item in body.get("openingEdits") or []:
-                    result = await _accept_opening_edit(conn, user, item)
+                    target = "material" if item.get("target") == "material" else "product"
+                    result = await _accept_opening_edit(conn, user, _kept_number(maps, target, item))
                     (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("deletedMaterials") or []:
                 result = await _delete_material(conn, user, item)
@@ -1429,13 +1433,14 @@ async def push(request: Request):
                 result = await _delete_finished(conn, user, item)
                 (accepted if result.get("deleted") else rejected).append(result)
             for item in body.get("deletedMovements") or []:
-                remapped = dict(item)
+                remapped = dict(_kept_number(maps, "material", item))
                 old = int(item.get("materialId") or 0)
                 if old in maps["materials"]:
                     remapped["materialId"] = maps["materials"][old]
                 result = await _delete_movement(conn, user, remapped)
                 (accepted if "serverId" in result or result.get("deleted") else rejected).append(result)
             for item in body.get("movements") or []:
+                item = _kept_number(maps, "material", item)
                 remapped = dict(item)
                 old = int(item.get("materialId") or 0)
                 code_no = int(item.get("codeNo") or 0)
@@ -1446,6 +1451,7 @@ async def push(request: Request):
                 result = await _accept_movement(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("production") or []:
+                item = _kept_number(maps, "product", item)
                 remapped = dict(item)
                 old = int(item.get("productId") or 0)
                 code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
@@ -1456,6 +1462,7 @@ async def push(request: Request):
                 result = await _accept_production(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("finishedProduction") or []:
+                item = _kept_number(maps, "finished", item)
                 remapped = dict(item)
                 old = int(item.get("finishedGoodId") or 0)
                 if old in maps["finished"]:
@@ -1463,6 +1470,7 @@ async def push(request: Request):
                 result = await _accept_finished_production(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("sequenceShipments") or []:
+                item = _kept_number(maps, "product", item)
                 remapped = dict(item)
                 old = int(item.get("productId") or 0)
                 code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
@@ -1473,6 +1481,7 @@ async def push(request: Request):
                 result = await _accept_sequence_shipment(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("sequenceScraps") or []:
+                item = _kept_number(maps, "product", item)
                 remapped = dict(item)
                 old = int(item.get("productId") or 0)
                 code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
@@ -1483,9 +1492,10 @@ async def push(request: Request):
                 result = await _accept_sequence_scrap(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("placeLimits") or []:
-                result = await _accept_place_limit(conn, user, item)
+                result = await _accept_place_limit(conn, user, _kept_number(maps, "product", item))
                 (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("sequenceDays") or []:
+                item = _kept_number(maps, "product", item)
                 remapped = dict(item)
                 old = int(item.get("productId") or 0)
                 code_no = int(item.get("codeNo") or item.get("productCodeNo") or 0)
@@ -1495,7 +1505,13 @@ async def push(request: Request):
                     remapped["productId"] = maps["products"][old]
                 result = await _accept_sequence_day(conn, user, remapped)
                 (accepted if "serverId" in result else rejected).append(result)
-    return ok({"accepted": accepted, "rejected": rejected, "mastersApplied": can_edit_masters(user)})
+    return ok({
+        "accepted": accepted,
+        "rejected": rejected,
+        "mastersApplied": can_edit_masters(user),
+        "masterEdits": True,
+        "notices": notices,
+    })
 
 
 @app.post("/api/v1/sync/import")
@@ -2511,6 +2527,200 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
         inbound, support, defect, release, note, now_ms(), user["id"],
     )
     return {"clientUid": uid, "serverId": row["id"]}
+
+
+# 폰이 보내는 칸 이름 → (DB 칸, 값 바꾸는 법)
+_EDIT_COLUMNS = {
+    "materials": {
+        "name": ("name", str), "unit": ("unit", str), "packUnit": ("pack_unit", str),
+        "unitPrice": ("unit_price", float), "safetyStock": ("safety_stock", float),
+        "leadTimeDays": ("lead_time_days", int), "note": ("note", str),
+        "isActive": ("is_active", bool), "barcode": ("barcode", str),
+    },
+    "products": {
+        "name": ("name", str), "sellPrice": ("sell_price", float), "isActive": ("is_active", bool),
+        "barcode": ("barcode", str), "safetyStock": ("safety_stock", int),
+        "madeMaterialId": ("made_material_id", int), "madeFrom": ("made_from", str),
+    },
+    "finished_goods": {
+        "name": ("name", str), "sellPrice": ("sell_price", float),
+        "isActive": ("is_active", bool), "barcode": ("barcode", str),
+    },
+}
+_EDIT_TABLES = {"material": ("materials", "자재"), "product": ("products", "단품"), "finished": ("finished_goods", "완제품")}
+
+
+async def _apply_master_edits(conn, wid: int, edits: dict[str, Any], maps) -> list[str]:
+    """폰에서 고친 항목의 고친 칸만 바꾼다. 다른 폰이 고친 칸은 그대로 둔다. 반영하지 못한 것은 문구로 돌려준다."""
+    notices: list[str] = []
+    kept = maps["keptNumbers"] = await _renumber_masters(conn, wid, edits.get("renumbers") or [], notices)
+    skipped: set[tuple[str, int]] = set()
+
+    async def find(target: str, code_no) -> int | None:
+        code_no = int(code_no or 0)
+        return await conn.fetchval(
+            f"SELECT id FROM {_EDIT_TABLES[target][0]} WHERE workspace_id = $1 AND code_no = $2",
+            wid, kept.get((target, code_no), code_no),
+        )
+
+    for target, key, ids, codes in (
+        ("material", "materials", "materials", "materialCodes"),
+        ("product", "products", "products", "productCodes"),
+        ("finished", "finished", "finished", None),
+    ):
+        table, label = _EDIT_TABLES[target]
+        for item in edits.get(key) or []:
+            code_no = int(item.get("codeNo") or 0)
+            if code_no <= 0:
+                continue
+            row_id = await find(target, code_no)
+            if row_id is None and not item.get("new"):
+                skipped.add((target, code_no))
+                notices.append(f"{label} NO.{code_no}은(는) 다른 폰에서 지웠거나 번호를 바꿔서 저장하지 않았습니다")
+                continue
+            values = dict(item)
+            if "madeMaterialNo" in item:
+                made = int(item.get("madeMaterialNo") or 0)
+                made_id = await find("material", made) if made else 0
+                since = str(item.get("madeFrom") or "")
+                values.pop("madeFrom", None)
+                if made_id is None or (made and not valid_date(since)):
+                    notices.append(f"단품 NO.{code_no}과(와) 연결할 자재가 없어 연결은 저장하지 않았습니다")
+                else:
+                    values["madeMaterialId"] = made_id
+                    values["madeFrom"] = since if made else ""
+            elif "madeFrom" in item and not valid_date(str(item.get("madeFrom") or "")):
+                values.pop("madeFrom", None)
+            pairs = []
+            for name, (column, cast) in _EDIT_COLUMNS[table].items():
+                if name in values:
+                    raw = values[name]
+                    pairs.append((column, cast(raw) if raw is not None else cast()))
+            pairs.append(("updated_at", now_ms()))
+            if row_id is None:
+                if not any(c == "name" for c, _ in pairs):
+                    continue
+                columns = ", ".join(c for c, _ in pairs)
+                marks = ", ".join(f"${i + 3}" for i in range(len(pairs)))
+                row_id = await conn.fetchval(
+                    f"INSERT INTO {table} (workspace_id, code_no, {columns}) VALUES ($1, $2, {marks}) RETURNING id",
+                    wid, code_no, *[v for _, v in pairs],
+                )
+            else:
+                sets = ", ".join(f"{c} = ${i + 2}" for i, (c, _) in enumerate(pairs))
+                await conn.execute(f"UPDATE {table} SET {sets} WHERE id = $1", row_id, *[v for _, v in pairs])
+            if _id(item):
+                maps[ids][_id(item)] = row_id
+            if codes:
+                maps[codes][kept.get((target, code_no), code_no)] = row_id
+
+    for key, target, table, owner, part, part_target in (
+        ("bom", "product", "product_bom", "product_id", "material_id", "material"),
+        ("composition", "finished", "finished_composition", "finished_good_id", "product_id", "product"),
+        ("support", "finished", "finished_support", "finished_good_id", "product_id", "product"),
+    ):
+        for item in edits.get(key) or []:
+            code_no = int(item.get("codeNo") or 0)
+            if (target, code_no) in skipped:
+                continue
+            owner_id = await find(target, code_no)
+            if owner_id is None:
+                continue
+            await conn.execute(f"DELETE FROM {table} WHERE workspace_id = $1 AND {owner} = $2", wid, owner_id)
+            for line in item.get("lines") or []:
+                part_id = await find(part_target, line.get("codeNo"))
+                if part_id is None:
+                    label = "자재" if key == "bom" else "단품"
+                    notices.append(f"{label} NO.{line.get('codeNo')}은(는) 서버에 없어 구성에서 뺐습니다")
+                    continue
+                columns = ["workspace_id", owner, part, "sort_order"]
+                values_ = [wid, owner_id, part_id, int(line.get("sortOrder") or 0)]
+                if key == "bom":
+                    columns.append("us_qty")
+                    values_.append(float(line.get("usQty") or 0))
+                else:
+                    columns.append("qty")
+                    values_.append(max(1, int(line.get("qty") or 1)))
+                if key == "composition":
+                    columns.append("place_id")
+                    values_.append(
+                        await conn.fetchval(
+                            "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2",
+                            wid, str(line.get("placeName") or "").strip(),
+                        ) or 0
+                    )
+                marks = ", ".join(f"${i + 1}" for i in range(len(columns)))
+                await conn.execute(
+                    f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({marks}) ON CONFLICT DO NOTHING", *values_
+                )
+
+    for key, target, table, owner in (
+        ("productPlans", "product", "product_plans", "product_id"),
+        ("monthlyPlans", "finished", "monthly_plans", "finished_good_id"),
+    ):
+        for item in edits.get(key) or []:
+            code_no = int(item.get("codeNo") or 0)
+            ym = str(item.get("yearMonth") or "")
+            if (target, code_no) in skipped or not valid_ym(ym):
+                continue
+            owner_id = await find(target, code_no)
+            if owner_id is None:
+                continue
+            await conn.execute(
+                f"INSERT INTO {table} (workspace_id, {owner}, year_month, qty) VALUES ($1,$2,$3,$4) "
+                f"ON CONFLICT (workspace_id, {owner}, year_month) DO UPDATE SET qty = EXCLUDED.qty",
+                wid, owner_id, ym, int(item.get("qty") or 0),
+            )
+    return notices
+
+
+def _kept_number(maps, target: str, item: dict[str, Any]) -> dict[str, Any]:
+    """번호를 못 바꾼 항목의 입력이 그 번호를 쓰는 다른 항목에 붙지 않게, 서버에 남은 번호로 고친다."""
+    number = maps.get("keptNumbers", {}).get((target, int(item.get("codeNo") or 0)))
+    return {**item, "codeNo": number} if number else item
+
+
+async def _renumber_masters(conn, wid: int, renumbers, notices: list[str]) -> dict[tuple[str, int], int]:
+    """
+    자재·단품·완제품 번호를 바꾼다. 서로 번호를 맞바꿀 수 있어 모두 빈 번호로 옮긴 뒤 새 번호를 준다.
+    바꾸지 못한 항목은 (종류, 폰이 쓰는 번호) → 서버에 남은 번호로 돌려준다.
+    """
+    kept: dict[tuple[str, int], int] = {}
+    moving = []
+    for item in renumbers:
+        target = str(item.get("target") or "")
+        old, new = int(item.get("from") or 0), int(item.get("to") or 0)
+        if target not in _EDIT_TABLES or old <= 0 or new <= 0 or old == new:
+            continue
+        table = _EDIT_TABLES[target][0]
+        # 응답을 못 받아 다시 보낸 것이면 이미 바뀌어 있다. 맞바꾼 번호가 도로 뒤집히지 않게 한다.
+        if await conn.fetchval(
+            f"SELECT 1 FROM {table} WHERE workspace_id = $1 AND id = $2 AND code_no = $3", wid, _id(item), new
+        ):
+            continue
+        row_id = await conn.fetchval(f"SELECT id FROM {table} WHERE workspace_id = $1 AND code_no = $2", wid, old)
+        if row_id is None:
+            continue  # 없는 항목이면 뒤에서 알린다.
+        await conn.execute(f"UPDATE {table} SET code_no = $2 WHERE id = $1", row_id, -row_id)
+        moving.append((target, table, row_id, old, new))
+    failed = []
+    for target, table, row_id, old, new in moving:
+        taken = await conn.fetchval(f"SELECT 1 FROM {table} WHERE workspace_id = $1 AND code_no = $2", wid, new)
+        if taken:
+            failed.append((target, table, row_id, old, new))
+            continue
+        await conn.execute(f"UPDATE {table} SET code_no = $2 WHERE id = $1", row_id, new)
+    for target, table, row_id, old, new in failed:
+        label = _EDIT_TABLES[target][1]
+        back = await conn.fetchval(
+            f"SELECT n FROM (SELECT $2::int AS n, 0 AS rank UNION ALL SELECT g, g FROM generate_series(1, 1000) g) c "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE t.workspace_id = $1 AND t.code_no = c.n) ORDER BY rank LIMIT 1",
+            wid, old,
+        )
+        await conn.execute(f"UPDATE {table} SET code_no = $2 WHERE id = $1", row_id, back)
+        kept[(target, new)] = back
+        notices.append(f"{label} NO.{new}은(는) 다른 폰에서 먼저 써서 번호를 바꾸지 않았습니다")
+    return kept
 
 
 async def _accept_opening_edit(conn, user, item) -> dict[str, Any]:

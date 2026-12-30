@@ -48,7 +48,7 @@ class OpeningEditsTest {
     fun deletedItemTakesItsWaitingOpeningAlong() {
         val after = base.copy(openings = emptyList(), productOpenings = emptyList())
         val queue = JSONArray(OpeningEdits.changed(base, after))
-        assertEquals("product", PendingQueue.dropSettings(queue, materialNo = 1).getJSONObject(0).getString("target"))
-        assertEquals(2, PendingQueue.dropSettings(queue, materialNo = 2, productNo = 1).length())
+        assertEquals("product", PendingQueue.dropSettings(queue, target = MasterEdits.MATERIAL, codeNo = 1).getJSONObject(0).getString("target"))
+        assertEquals(2, PendingQueue.dropSettings(queue, target = MasterEdits.MATERIAL, codeNo = 2).length())
     }
 }

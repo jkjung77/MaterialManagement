@@ -264,6 +264,23 @@ fun ProductEditScreen(
             if (list.isEmpty()) list.add(BomDraft())
         }
     }
+    fun draft() = ProductEntity(
+        id = existing?.id ?: 0,
+        codeNo = parseNumber(code)?.toInt() ?: 0,
+        name = name.trim(),
+        sellPrice = parseNumber(price) ?: 0.0,
+        barcode = barcode.trim().uppercase(),
+        safetyStock = parseNumber(safety)?.toInt() ?: 0
+    )
+    fun bomLines() = bom.mapNotNull { d ->
+        val us = parseNumber(d.us) ?: return@mapNotNull null
+        if (d.materialId == 0L || us <= 0.0) null
+        else ProductBomEntity(productId = existing?.id ?: 0, materialId = d.materialId, usQty = us)
+    }
+    val opened = remember { draft() }
+    val openedBom = remember { bomLines() }
+    val openedPlan = remember { parseNumber(plan)?.toInt() ?: 0 }
+    val openedOpening = remember { parseNumber(opening)?.toInt() ?: 0 }
     val scope = rememberCoroutineScope()
     var asMaterial by remember { mutableStateOf(false) }
     val guard = rememberMastersGuard(state, vm)
@@ -402,11 +419,7 @@ fun ProductEditScreen(
                         vm.show("번호와 단품명을 확인하세요")
                         return@PrimaryButton
                     }
-                    val lines = bom.mapNotNull { d ->
-                        val us = parseNumber(d.us) ?: return@mapNotNull null
-                        if (d.materialId == 0L || us <= 0.0) null
-                        else ProductBomEntity(productId = existing?.id ?: 0, materialId = d.materialId, usQty = us)
-                    }
+                    val lines = bomLines()
                     // 반만 채운 줄을 말없이 빼면 투입자재가 빠진 채 저장된다.
                     val half = bom.indexOfFirst { d ->
                         val us = parseNumber(d.us) ?: 0.0
@@ -425,19 +438,13 @@ fun ProductEditScreen(
                         saving = true
                         scope.launch {
                             vm.saveProduct(
-                                ProductEntity(
-                                    id = existing?.id ?: 0,
-                                    codeNo = no,
-                                    name = name.trim(),
-                                    sellPrice = parseNumber(price) ?: 0.0,
-                                    barcode = barcode.trim().uppercase(),
-                                    safetyStock = parseNumber(safety)?.toInt() ?: 0
-                                ),
-                                lines,
-                                parseNumber(plan)?.toInt() ?: if (existing != null) 0 else null,
+                                draft(),
+                                lines.takeIf { existing == null || it != openedBom },
+                                if (existing == null) parseNumber(plan)?.toInt() else (parseNumber(plan)?.toInt() ?: 0).takeIf { it != openedPlan },
                                 photo = ItemPhotoEdit("product", existing?.codeNo, no, pendingPhoto, photoRemoved),
-                                opening = parseNumber(opening)?.toInt() ?: if (existing != null) 0 else null,
-                                asMaterial = asMaterial && existing == null
+                                opening = if (existing == null) parseNumber(opening)?.toInt() else (parseNumber(opening)?.toInt() ?: 0).takeIf { it != openedOpening },
+                                asMaterial = asMaterial && existing == null,
+                                opened = opened.takeIf { existing != null }
                             ) { ok -> if (ok) onBack() else saving = false }
                         }
                     }

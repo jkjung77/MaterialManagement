@@ -49,10 +49,10 @@ object PendingQueue {
         return toArray(left)
     }
 
-    /** 서열장 이름을 고치면, 아직 안 보낸 서열 실적, 리미트, 시작재고도 새 이름으로 보낸다. */
+    /** 서열장 이름을 고치면, 아직 안 보낸 서열 실적, 리미트, 시작재고, 새 서열장도 새 이름으로 보낸다. */
     fun renamePlace(pending: JSONArray, from: String, to: String): JSONArray = toArray(
         objects(pending).map { item ->
-            if (item.optString("kind") in setOf("sequence_day", "place_limit", OpeningEdits.KIND) && item.optString("placeName") == from) {
+            if (item.optString("kind") in setOf("sequence_day", "place_limit", OpeningEdits.KIND, MasterEdits.KIND) && item.optString("placeName") == from) {
                 JSONObject(item.toString()).put("placeName", to)
             } else {
                 item
@@ -60,17 +60,33 @@ object PendingQueue {
         }
     )
 
-    /**
-     * 지운 서열장·단품·자재에 걸린, 아직 안 보낸 리미트와 시작재고를 뺀다. 남겨 두면 서버가 거절해 쓸데없는 안내가 나온다.
-     */
-    fun dropSettings(pending: JSONArray, placeName: String = "", productNo: Int = 0, materialNo: Int = 0): JSONArray = toArray(
-        objects(pending).filterNot {
-            val kind = it.optString("kind")
-            if (kind != "place_limit" && kind != OpeningEdits.KIND) return@filterNot false
-            val gone = if (it.optString("target") == "material") materialNo else productNo
-            (placeName.isNotBlank() && it.optString("placeName") == placeName) || (gone > 0 && it.optInt("codeNo") == gone)
+    /** 번호를 바꾸면, 아직 안 보낸 항목도 새 번호로 보낸다. [target]은 자재·단품·완제품. */
+    fun renumber(pending: JSONArray, target: String, from: Int, to: Int): JSONArray = toArray(
+        objects(pending).map { item ->
+            when {
+                MasterEdits.ownerOf(item) == target && item.optInt("codeNo") == from -> JSONObject(item.toString()).put("codeNo", to)
+                target == MasterEdits.MATERIAL && item.optString("kind") == "stocktake" -> JSONObject(item.toString()).also { copy ->
+                    objects(copy.optJSONArray("counts") ?: JSONArray()).forEach {
+                        if (it.optInt("codeNo") == from) it.put("codeNo", to)
+                    }
+                }
+                else -> item
+            }
         }
     )
+
+    /**
+     * 지운 서열장이나 항목에 걸린, 아직 안 보낸 설정을 뺀다. 남겨 두면 서버가 거절해 쓸데없는 안내가 나온다.
+     */
+    fun dropSettings(pending: JSONArray, placeName: String = "", target: String = "", codeNo: Int = 0): JSONArray = toArray(
+        objects(pending).filterNot {
+            if (it.optString("kind") !in SETTING_KINDS) return@filterNot false
+            (placeName.isNotBlank() && it.optString("placeName") == placeName) ||
+                (codeNo > 0 && MasterEdits.ownerOf(it) == target && it.optInt("codeNo") == codeNo)
+        }
+    )
+
+    private val SETTING_KINDS = setOf("place_limit", OpeningEdits.KIND, MasterEdits.KIND)
 
     private fun deleteOf(movement: JSONObject): JSONObject = JSONObject()
         .put("kind", "delete_movement")

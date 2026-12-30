@@ -307,6 +307,19 @@ fun MaterialEditScreen(
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val guard = rememberMastersGuard(state, vm)
+    fun draft() = MaterialEntity(
+        id = existing?.id ?: 0,
+        codeNo = parseNumber(code)?.toInt() ?: 0,
+        name = name.trim(),
+        unit = unit,
+        packUnit = pack.trim(),
+        unitPrice = parseNumber(price) ?: 0.0,
+        safetyStock = parseNumber(safety) ?: 0.0,
+        leadTimeDays = parseNumber(lead)?.toInt() ?: 0,
+        barcode = barcode.trim().uppercase()
+    )
+    val opened = remember { draft() }
+    val openedOpening = remember { parseNumber(opening) ?: 0.0 }
     val form = listOf(name, barcode, unit, pack, price, safety, lead, opening)
     val first = remember { form }
     val leave = rememberLeaveGuard(form != first || pendingPhoto != null || photoRemoved, onBack)
@@ -379,20 +392,11 @@ fun MaterialEditScreen(
                         saving = true
                         scope.launch {
                             val ok = vm.saveMaterial(
-                                MaterialEntity(
-                                    id = existing?.id ?: 0,
-                                    codeNo = no,
-                                    name = name.trim(),
-                                    unit = unit,
-                                    packUnit = pack.trim(),
-                                    unitPrice = parseNumber(price) ?: 0.0,
-                                    safetyStock = parseNumber(safety) ?: 0.0,
-                                    leadTimeDays = parseNumber(lead)?.toInt() ?: 0,
-                                    barcode = barcode.trim().uppercase()
-                                ),
+                                draft(),
                                 // 비우면 0으로 고친 것이다. 새 자재에서 비우면 시작재고를 만들지 않는다.
-                                opening = parseNumber(opening) ?: if (existing != null) 0.0 else null,
-                                photo = ItemPhotoEdit("material", existing?.codeNo, no, pendingPhoto, photoRemoved)
+                                opening = if (existing == null) parseNumber(opening) else (parseNumber(opening) ?: 0.0).takeIf { it != openedOpening },
+                                photo = ItemPhotoEdit("material", existing?.codeNo, no, pendingPhoto, photoRemoved),
+                                opened = opened.takeIf { existing != null }
                             )
                             if (ok) onBack() else saving = false
                         }

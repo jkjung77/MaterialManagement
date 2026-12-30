@@ -368,8 +368,6 @@ class AppRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun sequencePlaceNames(): List<String> = db.sequencePlaces().getAll().map { it.name }
-
     suspend fun isClosed(month: YearMonthKey): Boolean = db.closes().get(month.value) != null
 
     suspend fun nextMaterialNo(): Int = (db.materials().maxCode() + 1).coerceAtMost(CodeNo.MAX)
@@ -388,9 +386,12 @@ class AppRepository(private val db: AppDatabase) {
         null
     }
 
-    suspend fun saveMaterial(item: MaterialEntity): Long {
-        return if (item.id == 0L) db.materials().insert(item) else {
-            db.materials().update(item.copy(updatedAt = System.currentTimeMillis()))
+    /** [opened]는 수정 화면을 열었을 때의 값. 그 뒤에 바뀐 다른 칸은 지킨다. */
+    suspend fun saveMaterial(item: MaterialEntity, opened: MaterialEntity? = null): Long = db.withTransaction {
+        if (item.id == 0L) db.materials().insert(item) else {
+            val now = db.materials().get(item.id)
+            val merged = if (opened != null && now != null) EditMerge.material(opened, item, now) else item
+            db.materials().update(merged.copy(updatedAt = System.currentTimeMillis()))
             item.id
         }
     }
@@ -427,12 +428,14 @@ class AppRepository(private val db: AppDatabase) {
         null
     }
 
-    suspend fun saveProduct(item: ProductEntity, bom: List<ProductBomEntity>): Long = db.withTransaction {
+    /** [opened]는 수정 화면을 열었을 때의 값. [bom]이 null이면 투입자재는 손대지 않은 것이라 그대로 둔다. */
+    suspend fun saveProduct(item: ProductEntity, bom: List<ProductBomEntity>?, opened: ProductEntity? = null): Long = db.withTransaction {
         val id = if (item.id == 0L) db.products().insert(item) else {
             // 자재 연결은 linkMadeMaterial로만 바꾼다. 기초정보 수정이 연결을 지우지 않게 지금 값을 이어 쓴다.
             val now = db.products().get(item.id)
+            val merged = if (opened != null && now != null) EditMerge.product(opened, item, now) else item
             db.products().update(
-                item.copy(
+                merged.copy(
                     updatedAt = System.currentTimeMillis(),
                     madeMaterialId = now?.madeMaterialId ?: 0,
                     madeFrom = now?.madeFrom.orEmpty()
@@ -440,8 +443,8 @@ class AppRepository(private val db: AppDatabase) {
             )
             item.id
         }
-        db.bom().deleteForProduct(id)
-        if (bom.isNotEmpty()) {
+        if (bom != null) db.bom().deleteForProduct(id)
+        if (!bom.isNullOrEmpty()) {
             db.bom().upsertAll(bom.mapIndexed { i, line -> line.copy(id = 0, productId = id, sortOrder = i) })
         }
         id
@@ -519,17 +522,21 @@ class AppRepository(private val db: AppDatabase) {
         }
     }
 
+    /** [opened]는 수정 화면을 열었을 때의 값. [lines]와 [support]가 null이면 손대지 않은 것이라 그대로 둔다. */
     suspend fun saveFinished(
         item: FinishedGoodEntity,
-        lines: List<Triple<Long, Int, Long>>,
-        support: List<Pair<Long, Int>> = emptyList()
+        lines: List<Triple<Long, Int, Long>>?,
+        support: List<Pair<Long, Int>>? = null,
+        opened: FinishedGoodEntity? = null
     ): Long = db.withTransaction {
         val id = if (item.id == 0L) db.finished().insert(item) else {
-            db.finished().update(item.copy(updatedAt = System.currentTimeMillis()))
+            val now = db.finished().getAll().firstOrNull { it.id == item.id }
+            val merged = if (opened != null && now != null) EditMerge.finished(opened, item, now) else item
+            db.finished().update(merged.copy(updatedAt = System.currentTimeMillis()))
             item.id
         }
-        db.composition().deleteForFinished(id)
-        if (lines.isNotEmpty()) {
+        if (lines != null) db.composition().deleteForFinished(id)
+        if (!lines.isNullOrEmpty()) {
             db.composition().upsertAll(
                 lines.mapIndexed { i, (pid, qty, placeId) ->
                     FinishedCompositionEntity(
@@ -542,8 +549,8 @@ class AppRepository(private val db: AppDatabase) {
                 }
             )
         }
-        db.support().deleteForFinished(id)
-        if (support.isNotEmpty()) {
+        if (support != null) db.support().deleteForFinished(id)
+        if (!support.isNullOrEmpty()) {
             db.support().upsertAll(
                 support.mapIndexed { i, (pid, qty) ->
                     FinishedSupportEntity(finishedGoodId = id, productId = pid, sortOrder = i, qty = qty.coerceAtLeast(1))

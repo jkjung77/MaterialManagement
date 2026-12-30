@@ -159,6 +159,25 @@ fun FinishedEditScreen(
         mutableStateListOf<Long>().also { it.addAll(existing?.supportIds.orEmpty()) }
     }
     var supportQuery by remember { mutableStateOf("") }
+    fun draft() = FinishedGoodEntity(
+        id = existing?.id ?: 0,
+        codeNo = parseNumber(code)?.toInt() ?: 0,
+        name = name.trim(),
+        sellPrice = parseNumber(price) ?: 0.0,
+        barcode = barcode.trim().uppercase()
+    )
+    fun parts() = selected.map { pick ->
+        val idx = existing?.productIds?.indexOf(pick.productId) ?: -1
+        Triple(pick.productId, if (idx >= 0) existing!!.qtyAt(idx) else 1, pick.placeId)
+    }
+    fun helps() = supportSelected.map { id ->
+        val idx = existing?.supportIds?.indexOf(id) ?: -1
+        id to if (idx >= 0) existing!!.supportQtyAt(idx) else 1
+    }
+    val opened = remember { draft() }
+    val openedParts = remember { parts() }
+    val openedHelps = remember { helps() }
+    val openedPlan = remember { parseNumber(plan)?.toInt() ?: 0 }
     val guard = rememberMastersGuard(state, vm)
     val addScan = rememberBarcodeScan(onError = vm::show) { code ->
         val hit = BarcodeLookup.pick(code, products, { it.barcode }, { it.codeNo })
@@ -343,22 +362,11 @@ fun FinishedEditScreen(
                     guard {
                         saving = true
                         vm.saveFinished(
-                            FinishedGoodEntity(
-                                id = existing?.id ?: 0,
-                                codeNo = no,
-                                name = name.trim(),
-                                sellPrice = parseNumber(price) ?: 0.0,
-                                barcode = barcode.trim().uppercase()
-                            ),
-                            selected.map { pick ->
-                                val idx = existing?.productIds?.indexOf(pick.productId) ?: -1
-                                Triple(pick.productId, if (idx >= 0) existing!!.qtyAt(idx) else 1, pick.placeId)
-                            },
-                            parseNumber(plan)?.toInt() ?: if (existing != null) 0 else null,
-                            supportSelected.map { id ->
-                                val idx = existing?.supportIds?.indexOf(id) ?: -1
-                                id to if (idx >= 0) existing!!.supportQtyAt(idx) else 1
-                            }
+                            draft(),
+                            parts().takeIf { existing == null || it != openedParts },
+                            if (existing == null) parseNumber(plan)?.toInt() else (parseNumber(plan)?.toInt() ?: 0).takeIf { it != openedPlan },
+                            helps().takeIf { existing == null || it != openedHelps },
+                            opened = opened.takeIf { existing != null }
                         ) { ok -> if (ok) onBack() else saving = false }
                     }
                 }, enabled = state.mastersReachable && !saving)

@@ -200,20 +200,20 @@ class SettingsStore(private val context: Context) {
 
     suspend fun markMastersDirty() {
         context.dataStore.edit {
-            if (dirtyOf(it) == 0L) it[openingsKey(it)] = true
+            if (dirtyOf(it) == 0L) TRACKED.forEach { part -> it[trackedKey(it, part)] = true }
             writeDirty(it, maxOf(System.currentTimeMillis(), dirtyOf(it) + 1))
         }
     }
 
     /**
-     * 시작재고를 고친 것만 보내기 전의 앱이 남긴, 아직 못 보낸 기초정보가 있으면 true.
-     * 어느 시작재고를 고쳤는지 알 수 없으므로 한 번은 통째로 보내야 한다. 공장마다 한 번만 true가 된다.
+     * 고친 것만 보내기 전의 앱이 남긴, 아직 못 보낸 [part]가 있으면 true.
+     * 무엇을 고쳤는지 알 수 없으므로 한 번은 통째로 보내야 한다. 공장마다 한 번만 true가 된다.
      */
-    suspend fun takeUntrackedOpenings(): Boolean {
+    suspend fun takeUntracked(part: String): Boolean {
         var untracked = false
         context.dataStore.edit {
-            untracked = it[openingsKey(it)] != true && dirtyOf(it) > 0L
-            it[openingsKey(it)] = true
+            untracked = it[trackedKey(it, part)] != true && dirtyOf(it) > 0L
+            it[trackedKey(it, part)] = true
         }
         return untracked
     }
@@ -241,7 +241,7 @@ class SettingsStore(private val context: Context) {
     private fun workspaceSuffix(prefs: Preferences) = WorkspaceId.normalize(prefs[workspaceIdKey].orEmpty())
     private fun queueKey(prefs: Preferences) = stringPreferencesKey("sync_queue/" + workspaceSuffix(prefs))
     private fun dirtyKey(prefs: Preferences) = longPreferencesKey("masters_dirty_at/" + workspaceSuffix(prefs))
-    private fun openingsKey(prefs: Preferences) = booleanPreferencesKey("openings_tracked/" + workspaceSuffix(prefs))
+    private fun trackedKey(prefs: Preferences, part: String) = booleanPreferencesKey(part + "_tracked/" + workspaceSuffix(prefs))
     private fun queueOf(prefs: Preferences) = prefs[queueKey(prefs)] ?: prefs[legacyQueueKey] ?: "[]"
     private fun dirtyOf(prefs: Preferences) = prefs[dirtyKey(prefs)] ?: prefs[legacyDirtyKey] ?: 0L
 
@@ -266,6 +266,10 @@ class SettingsStore(private val context: Context) {
     }
 
     companion object {
+        const val OPENINGS = "openings"
+        const val MASTERS = "masters"
+        private val TRACKED = listOf(OPENINGS, MASTERS)
+
         private fun parseSecrets(raw: String?): Map<String, String> {
             if (raw.isNullOrBlank()) return emptyMap()
             return runCatching {
