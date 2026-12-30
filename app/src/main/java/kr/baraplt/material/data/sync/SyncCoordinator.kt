@@ -613,15 +613,13 @@ class SyncCoordinator(
         val incoming = BackupIo.fromJson(data.toString())
         val places = if (data.has("sequencePlaces")) incoming.sequencePlaces else before.sequencePlaces
         val days = if (data.has("sequenceDays")) {
-            remapSequenceDays(before.sequencePlaces, places, before.sequenceDays, incoming.sequenceDays)
+            remapSequenceDays(before.sequencePlaces, places, before.sequenceDays, incoming.sequenceDays, data.optString("yearMonth"))
         } else {
             before.sequenceDays
         }
-        val placeOpenings = if (data.has("sequencePlaceOpenings")) {
-            remapPlaceOpenings(before.sequencePlaces, places, before.sequencePlaceOpenings, incoming.sequencePlaceOpenings)
-        } else {
-            before.sequencePlaceOpenings
-        }
+        // 서버는 모든 달의 서열장 시작재고를 보낸다. 0으로 고치면 줄이 없어지므로, 없는 것은 지운 것이다.
+        val placeOpenings =
+            if (data.has("sequencePlaceOpenings")) incoming.sequencePlaceOpenings else before.sequencePlaceOpenings
         db().restoreBundle(
             incoming.copy(
                 products = MadeLinkSync.keep(before, incoming, MadeLinkSync.codes(settings.pendingItems())),
@@ -733,33 +731,18 @@ class SyncCoordinator(
         beforePlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
         incomingPlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
         local: List<kr.baraplt.material.data.entity.SequenceDayEntity>,
-        server: List<kr.baraplt.material.data.entity.SequenceDayEntity>
+        server: List<kr.baraplt.material.data.entity.SequenceDayEntity>,
+        asked: String
     ): List<kr.baraplt.material.data.entity.SequenceDayEntity> {
         val nameOf = beforePlaces.associate { it.id to it.name }
         val idOf = incomingPlaces.associate { it.name to it.id }
-        val serverMonths = server.map { it.workDate.take(7) }.toHashSet()
-        val kept = local.filter { it.workDate.take(7) !in serverMonths }.map { day ->
+        val mine = local.map { day ->
             val name = nameOf[day.placeId]
             day.copy(id = 0, placeId = name?.let { idOf[it] } ?: day.placeId)
         }
-        return server + kept
+        return MonthCarry.keepOtherMonths(server, mine, asked) { it.workDate.take(7) }
     }
 
-    private fun remapPlaceOpenings(
-        beforePlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
-        incomingPlaces: List<kr.baraplt.material.data.entity.SequencePlaceEntity>,
-        local: List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity>,
-        server: List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity>
-    ): List<kr.baraplt.material.data.entity.SequencePlaceOpeningEntity> {
-        val nameOf = beforePlaces.associate { it.id to it.name }
-        val idOf = incomingPlaces.associate { it.name to it.id }
-        val serverMonths = server.map { it.yearMonth }.toHashSet()
-        val kept = local.filter { it.yearMonth !in serverMonths }.map { row ->
-            val name = nameOf[row.placeId]
-            row.copy(id = 0, placeId = name?.let { idOf[it] } ?: row.placeId)
-        }
-        return server + kept
-    }
 
     companion object {
         /** 동기화는 DB를 통째로 다시 쓰므로 한 번에 하나만 돈다. */

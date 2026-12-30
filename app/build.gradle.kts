@@ -15,8 +15,8 @@ android {
         applicationId = "kr.baraplt.material"
         minSdk = 26
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.1.55"
+        versionCode = 58
+        versionName = "1.1.56"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -230,7 +230,7 @@ async def lifespan(app: FastAPI):
             )
             """
         )
-        await _migrate_legacy_sequence(conn)
+        await _migrate_legacy_sequence_once(conn)
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS finished_support (
@@ -249,7 +249,7 @@ async def lifespan(app: FastAPI):
 
 
 # 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
-VERSION = "1.1.55"
+VERSION = "1.1.56"
 
 
 def _build_id() -> str:
@@ -2557,6 +2557,19 @@ async def _insert_place_limits(conn, wid, items, prod_map, place_map):
         place_id = place_map.get(_id(item, "placeId"))
         if pid and place_id:
             await _save_place_limit(conn, wid, place_id, pid, item.get("qty"))
+
+
+async def _migrate_legacy_sequence_once(conn):
+    """예전 서열 자료는 한 번만 옮긴다. 켤 때마다 옮기면, 그 뒤에 지운 실적과 시작재고가 되살아난다."""
+    await conn.execute("CREATE TABLE IF NOT EXISTS server_flags (name TEXT PRIMARY KEY, done_at BIGINT NOT NULL)")
+    if await conn.fetchval("SELECT 1 FROM server_flags WHERE name = 'legacy_sequence'"):
+        return
+    # 서열장이 이미 있으면 이 표시가 없던 때의 서버가 옮겨 둔 것이다.
+    if not await conn.fetchval("SELECT 1 FROM sequence_places LIMIT 1"):
+        await _migrate_legacy_sequence(conn)
+    await conn.execute(
+        "INSERT INTO server_flags (name, done_at) VALUES ('legacy_sequence', $1) ON CONFLICT (name) DO NOTHING", now_ms()
+    )
 
 
 async def _migrate_legacy_sequence(conn):
