@@ -201,6 +201,7 @@ class SyncCoordinator(
         try {
             if (!linked()) stop(NOT_LINKED)
             checkWorkspace()
+            if (settings.takeUntrackedOpenings()) settings.enqueue(OpeningEdits.all())
             block()
         } catch (e: Stop) {
             e.outcome
@@ -323,7 +324,7 @@ class SyncCoordinator(
         val before = out.items()
         var next = PendingAfterImport.dropAccepted(out.pending, data.optJSONArray("accepted"))
         next = PendingAfterImport.dropAccepted(next, JSONArray(refused))
-        if (mastersApplied) next = PendingAfterImport.dropKinds(next, setOf(PLACE_EDIT))
+        if (mastersApplied) next = PendingAfterImport.dropKinds(next, setOf(PLACE_EDIT, OpeningEdits.ALL))
         commit(out, next)
         refused.firstOrNull()?.let {
             out.warn(PendingAfterImport.describe(it, before) + " 이 항목은 서버에 저장되지 않았습니다")
@@ -416,7 +417,7 @@ class SyncCoordinator(
             if (!changed) {
                 if (lockedStamp > 0L) {
                     settings.clearMastersDirty(lockedStamp)
-                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT, MadeLinkSync.KIND)) }
+                    settings.editPending { PendingAfterImport.dropKinds(it, setOf(PLACE_EDIT, MadeLinkSync.KIND, OpeningEdits.KIND, OpeningEdits.ALL)) }
                 } else if (!linksKnown) {
                     holdLinks()
                 }
@@ -674,6 +675,9 @@ class SyncCoordinator(
                             "movement", "delete_movement" -> PendingSyncIds.enrichMovement(item, idToCode, codeToId)
                             "production", "sequence_shipment", "sequence_scrap", "sequence_day", "place_limit" ->
                                 PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
+                            OpeningEdits.KIND ->
+                                if (item.optString("target") == "material") PendingSyncIds.enrichMovement(item, idToCode, codeToId)
+                                else PendingSyncIds.enrichProduction(item, prodIdToCode, prodCodeToId)
                             else -> item
                         }
                     )
@@ -697,10 +701,15 @@ class SyncCoordinator(
             MadeLinkSync.stamp(body.getJSONArray("products"), MadeLinkSync.codes(pending))
             val edits = items.filter { it.optString("kind") == PLACE_EDIT }
             if (edits.isNotEmpty()) body.put("sequencePlaceEdits", JSONArray(edits))
+            val openings = items.filter { it.optString("kind") == OpeningEdits.KIND }
+            if (openings.isNotEmpty()) body.put("openingEdits", JSONArray(openings))
+            val allOpenings = items.any { it.optString("kind") == OpeningEdits.ALL }
+            if (allOpenings) OPENING_KEYS.forEach { body.put(it, json.optJSONArray(it) ?: JSONArray()) }
             if (local.sequencePlaces.isNotEmpty()) {
                 body.put("sequencePlaces", json.optJSONArray("sequencePlaces") ?: JSONArray())
-                // 비었어도 보낸다. 시작재고를 0으로 지운 것이 서버에 남지 않게 한다.
-                body.put("sequencePlaceOpenings", placeOpeningsForSync(local))
+                if (allOpenings) body.put("sequencePlaceOpenings", placeOpeningsForSync(local))
+                // 지운 서열장은 따로 알린다. 이 폰이 아직 모르는 서열장을 서버에서 지우지 않게 한다.
+                else body.put("sequencePlacesMerge", true)
             }
         } else {
             body.put("sequencePlacesMerge", true)
@@ -771,8 +780,10 @@ class SyncCoordinator(
 
         private val MASTER_KEYS = listOf(
             "materials", "products", "bom", "finished", "composition", "finishedSupport",
-            "openings", "productPlans", "monthlyPlans", "productOpenings"
+            "productPlans", "monthlyPlans"
         )
+
+        private val OPENING_KEYS = listOf("openings", "productOpenings")
 
         private val EXTRA_KINDS = setOf("close", "reopen", "stocktake")
 
@@ -788,7 +799,9 @@ class SyncCoordinator(
             "delete_material",
             "delete_product",
             "delete_finished",
-            PLACE_EDIT
+            PLACE_EDIT,
+            OpeningEdits.KIND,
+            OpeningEdits.ALL
         )
 
         private val DELETE_KINDS = setOf(

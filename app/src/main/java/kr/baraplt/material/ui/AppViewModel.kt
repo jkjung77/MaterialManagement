@@ -30,6 +30,7 @@ import kr.baraplt.material.data.XlsxReader
 import kr.baraplt.material.domain.BomImport
 import kr.baraplt.material.data.sync.MadeLinkSync
 import kr.baraplt.material.data.sync.PendingAfterImport
+import kr.baraplt.material.data.sync.OpeningEdits
 import kr.baraplt.material.data.sync.PendingQueue
 import kr.baraplt.material.data.sync.SyncCoordinator
 import kr.baraplt.material.data.sync.SyncOutcome
@@ -583,8 +584,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val saved = runCatching {
             LocalWrites.run {
                 val now = if (item.id == 0L) 0L else materialIdNow(item.id) ?: return@run false
-                val id = repo.saveMaterial(item.copy(id = now))
-                if (opening != null && !closed) repo.setOpening(id, month, opening)
+                trackOpenings {
+                    val id = repo.saveMaterial(item.copy(id = now))
+                    if (opening != null && !closed) repo.setOpening(id, month, opening)
+                }
                 settings.markMastersDirty()
                 true
             }
@@ -613,7 +616,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val err = LocalWrites.run {
                 val now = materialIdNow(id) ?: return@run GONE
                 repo.deleteMaterial(now).also {
-                    if (it == null) settings.enqueue(SyncCoordinator.deleteMaterial(now, mat?.codeNo ?: 0))
+                    if (it == null) {
+                        settings.editPending { pending -> PendingQueue.dropSettings(pending, materialNo = mat?.codeNo ?: 0) }
+                        settings.enqueue(SyncCoordinator.deleteMaterial(now, mat?.codeNo ?: 0))
+                    }
                 }
             }
             if (err != null) {
@@ -670,28 +676,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 LocalWrites.run {
                     val now = if (item.id == 0L) 0L else productIdNow(item.id) ?: return@run false
                     val lines = bom.map { it.copy(materialId = materialIdNow(it.materialId) ?: return@run false) }
-                    val id = repo.saveProduct(item.copy(id = now), lines)
-                    if (!state.closed) {
-                        if (plan != null) repo.setProductPlan(id, state.month, plan)
-                        if (opening != null || sequenceOpening != null) {
-                            repo.setProductOpening(
-                                id,
-                                state.month,
-                                opening ?: state.workspace?.products?.firstOrNull { it.id == item.id }?.opening ?: 0,
-                                sequenceOpening
-                            )
-                        }
-                        if (asMaterial) {
-                            val prices = state.workspace?.materials.orEmpty().associate { it.id to it.unitPrice }
-                            val draft = MaterialEntity(
-                                codeNo = 0,
-                                name = item.name,
-                                unit = "ea",
-                                unitPrice = bom.sumOf { it.usQty * (prices[it.materialId] ?: 0.0) },
-                                safetyStock = item.safetyStock.toDouble()
-                            )
-                            linkErr = repo.linkMadeMaterial(id, null, draft, "${state.month.value}-01", moveOpening = true)
-                            if (linkErr == null) settings.enqueue(MadeLinkSync.edit(item.codeNo))
+                    trackOpenings {
+                        val id = repo.saveProduct(item.copy(id = now), lines)
+                        if (!state.closed) {
+                            if (plan != null) repo.setProductPlan(id, state.month, plan)
+                            if (opening != null || sequenceOpening != null) {
+                                repo.setProductOpening(
+                                    id,
+                                    state.month,
+                                    opening ?: state.workspace?.products?.firstOrNull { it.id == item.id }?.opening ?: 0,
+                                    sequenceOpening
+                                )
+                            }
+                            if (asMaterial) {
+                                val prices = state.workspace?.materials.orEmpty().associate { it.id to it.unitPrice }
+                                val draft = MaterialEntity(
+                                    codeNo = 0,
+                                    name = item.name,
+                                    unit = "ea",
+                                    unitPrice = bom.sumOf { it.usQty * (prices[it.materialId] ?: 0.0) },
+                                    safetyStock = item.safetyStock.toDouble()
+                                )
+                                linkErr = repo.linkMadeMaterial(id, null, draft, "${state.month.value}-01", moveOpening = true)
+                                if (linkErr == null) settings.enqueue(MadeLinkSync.edit(item.codeNo))
+                            }
                         }
                     }
                     settings.markMastersDirty()
@@ -738,7 +746,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> LocalWrites.run {
                     val now = productIdNow(productId) ?: return@run GONE
                     val target = if (materialId == null) null else materialIdNow(materialId) ?: return@run GONE
-                    repo.linkMadeMaterial(now, target, draft, from, moveOpening).also {
+                    trackOpenings { repo.linkMadeMaterial(now, target, draft, from, moveOpening) }.also {
                         if (it == null) markLinkEdited(state, productId)
                     }
                 }
@@ -747,6 +755,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onDone(err == null)
             if (err == null) syncAfterChange()
         }
+    }
+
+    /** 저장하면서 바뀐 시작재고를 보낼 것으로 남긴다. LocalWrites 안에서만 부른다. */
+    private suspend fun <T> trackOpenings(save: suspend () -> T): T {
+        val before = repo.exportBundle()
+        val result = save()
+        val edits = OpeningEdits.changed(before, repo.exportBundle())
+        if (edits.isNotEmpty()) settings.editPending { pending -> edits.forEach(pending::put); pending }
+        return result
     }
 
     private suspend fun markLinkEdited(state: AppUiState, productId: Long) {
@@ -785,7 +802,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = productIdNow(id) ?: return@run GONE
                 repo.deleteProduct(now).also {
                     if (it == null) {
-                        settings.editPending { pending -> PendingQueue.dropLimits(pending, codeNo = product?.codeNo ?: 0) }
+                        settings.editPending { pending -> PendingQueue.dropSettings(pending, productNo = product?.codeNo ?: 0) }
                         settings.enqueue(SyncCoordinator.deleteProduct(now, product?.codeNo ?: 0))
                     }
                 }
@@ -947,7 +964,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val now = placeIdNow(id) ?: return@run GONE
                 repo.deleteSequencePlace(now).also {
                     if (it == null) {
-                        settings.editPending { pending -> PendingQueue.dropLimits(pending, placeName = old) }
+                        settings.editPending { pending -> PendingQueue.dropSettings(pending, placeName = old) }
                         settings.enqueue(SyncCoordinator.editPlace(old, ""))
                         settings.markMastersDirty()
                     }
@@ -992,7 +1009,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val place = placeIdNow(placeId) ?: return@run false
                 val product = productIdNow(productId) ?: return@run false
                 if (newOpening != null) {
-                    repo.setPlaceOpening(place, product, state.month, newOpening)
+                    trackOpenings { repo.setPlaceOpening(place, product, state.month, newOpening) }
                     settings.markMastersDirty()
                 }
                 if (limitChanged) {
@@ -1361,6 +1378,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             LocalWrites.run {
                 repo.seedSample()
+                settings.enqueue(OpeningEdits.all())
                 settings.markMastersDirty()
             }
             settings.setWorkingMonth(YearMonthKey(2026, 8))
@@ -1422,6 +1440,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 LocalWrites.run {
                     val linked = MadeLinkSync.linkedCodes(repo.exportBundle()) + MadeLinkSync.linkedCodes(bundle)
                     repo.restoreBundle(bundle)
+                    settings.enqueue(OpeningEdits.all())
                     linked.forEach { settings.enqueue(MadeLinkSync.edit(it)) }
                     val placeName = bundle.sequencePlaces.associate { it.id to it.name }
                     val codeNo = bundle.products.associate { it.id to it.codeNo }

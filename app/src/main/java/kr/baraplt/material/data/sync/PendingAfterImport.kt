@@ -19,7 +19,7 @@ object PendingAfterImport {
         val uid = rejected.optString("clientUid")
         val item = pending.firstOrNull { uid.isNotBlank() && it.optString("clientUid") == uid } ?: return "$reason."
         val day = item.optString("occurredOn").ifBlank { item.optString("workDate") }
-        val where = day.ifBlank { item.optString("placeName") }
+        val where = day.ifBlank { item.optString("yearMonth") }.ifBlank { item.optString("placeName") }
         return "$reason(NO.${item.optInt("codeNo")} · $where)."
     }
 
@@ -119,7 +119,7 @@ object PendingAfterImport {
 
     private val SENT_KINDS = setOf(
         "movement", "production", "finished_production",
-        "sequence_shipment", "sequence_scrap", "sequence_day", "place_limit"
+        "sequence_shipment", "sequence_scrap", "sequence_day", "place_limit", OpeningEdits.KIND
     )
 
     private fun JSONObject.toMovementKey() = MovementKey(

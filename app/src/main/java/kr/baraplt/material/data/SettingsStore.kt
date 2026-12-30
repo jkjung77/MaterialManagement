@@ -199,7 +199,23 @@ class SettingsStore(private val context: Context) {
     suspend fun mastersDirtyAt(): Long = dirtyOf(context.dataStore.data.first())
 
     suspend fun markMastersDirty() {
-        context.dataStore.edit { writeDirty(it, maxOf(System.currentTimeMillis(), dirtyOf(it) + 1)) }
+        context.dataStore.edit {
+            if (dirtyOf(it) == 0L) it[openingsKey(it)] = true
+            writeDirty(it, maxOf(System.currentTimeMillis(), dirtyOf(it) + 1))
+        }
+    }
+
+    /**
+     * 시작재고를 고친 것만 보내기 전의 앱이 남긴, 아직 못 보낸 기초정보가 있으면 true.
+     * 어느 시작재고를 고쳤는지 알 수 없으므로 한 번은 통째로 보내야 한다. 공장마다 한 번만 true가 된다.
+     */
+    suspend fun takeUntrackedOpenings(): Boolean {
+        var untracked = false
+        context.dataStore.edit {
+            untracked = it[openingsKey(it)] != true && dirtyOf(it) > 0L
+            it[openingsKey(it)] = true
+        }
+        return untracked
     }
 
     suspend fun clearMastersDirty(stamp: Long) {
@@ -225,6 +241,7 @@ class SettingsStore(private val context: Context) {
     private fun workspaceSuffix(prefs: Preferences) = WorkspaceId.normalize(prefs[workspaceIdKey].orEmpty())
     private fun queueKey(prefs: Preferences) = stringPreferencesKey("sync_queue/" + workspaceSuffix(prefs))
     private fun dirtyKey(prefs: Preferences) = longPreferencesKey("masters_dirty_at/" + workspaceSuffix(prefs))
+    private fun openingsKey(prefs: Preferences) = booleanPreferencesKey("openings_tracked/" + workspaceSuffix(prefs))
     private fun queueOf(prefs: Preferences) = prefs[queueKey(prefs)] ?: prefs[legacyQueueKey] ?: "[]"
     private fun dirtyOf(prefs: Preferences) = prefs[dirtyKey(prefs)] ?: prefs[legacyDirtyKey] ?: 0L
 

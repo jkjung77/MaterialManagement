@@ -71,9 +71,9 @@ class PendingQueueTest {
         val renamed = PendingQueue.renamePlace(limits, "울산", "울산 A").toObjList()
         assertEquals("울산 A", renamed[0].optString("placeName"))
         assertTrue(renamed[1].isNull("qty"))
-        assertEquals(2, PendingQueue.dropLimits(limits, placeName = "울산").length())
-        assertEquals(2, PendingQueue.dropLimits(limits, codeNo = 4).length())
-        assertEquals(3, PendingQueue.dropLimits(limits).length())
+        assertEquals(2, PendingQueue.dropSettings(limits, placeName = "울산").length())
+        assertEquals(2, PendingQueue.dropSettings(limits, productNo = 4).length())
+        assertEquals(3, PendingQueue.dropSettings(limits).length())
     }
 
     @Test

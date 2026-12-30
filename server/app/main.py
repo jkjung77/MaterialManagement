@@ -249,7 +249,7 @@ async def lifespan(app: FastAPI):
 
 
 # 서버를 고쳐 배포할 때 앱 버전에 맞춰 올린다.
-VERSION = "1.1.56"
+VERSION = "1.1.57"
 
 
 def _build_id() -> str:
@@ -1415,6 +1415,10 @@ async def push(request: Request):
             maps = {"materials": {}, "products": {}, "finished": {}, "materialCodes": {}, "productCodes": {}}
             if can_edit_masters(user):
                 maps = await _upsert_masters(conn, user["workspace_id"], body)
+                # 권한이 없으면 답하지 않는다. 폰은 기초정보와 함께 두었다가 관리자 암호를 넣은 뒤 다시 보낸다.
+                for item in body.get("openingEdits") or []:
+                    result = await _accept_opening_edit(conn, user, item)
+                    (accepted if "serverId" in result else rejected).append(result)
             for item in body.get("deletedMaterials") or []:
                 result = await _delete_material(conn, user, item)
                 (accepted if result.get("deleted") else rejected).append(result)
@@ -2507,6 +2511,58 @@ async def _accept_sequence_day(conn, user, item) -> dict[str, Any]:
         inbound, support, defect, release, note, now_ms(), user["id"],
     )
     return {"clientUid": uid, "serverId": row["id"]}
+
+
+async def _accept_opening_edit(conn, user, item) -> dict[str, Any]:
+    """폰에서 고친 시작재고 하나. target은 material(자재), product(단품 사내), place(서열장)."""
+    uid = str(item.get("clientUid") or "").strip()
+    if not uid:
+        return {"clientUid": uid, "code": "VALIDATION", "message": "clientUid가 필요합니다"}
+    wid = user["workspace_id"]
+    target = str(item.get("target") or "")
+    ym = str(item.get("yearMonth") or "")
+    if target not in ("material", "product", "place") or not valid_ym(ym):
+        return {"clientUid": uid, "code": "VALIDATION", "message": "시작재고를 확인하세요"}
+    if await is_closed(conn, wid, ym):
+        return {"clientUid": uid, "code": "VALIDATION", "message": "마감된 달의 시작재고는 바꾸지 않습니다"}
+    qty = float(item.get("qty") or 0)
+    code_no = int(item.get("codeNo") or 0)
+    table = "materials" if target == "material" else "products"
+    owner = await conn.fetchval(f"SELECT id FROM {table} WHERE workspace_id = $1 AND code_no = $2", wid, code_no)
+    if owner is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "자재가 없습니다" if target == "material" else "단품이 없습니다"}
+    if target == "material":
+        row_id = await conn.fetchval(
+            "INSERT INTO opening_stocks (workspace_id, material_id, year_month, qty) VALUES ($1,$2,$3,$4) "
+            "ON CONFLICT (workspace_id, material_id, year_month) DO UPDATE SET qty = EXCLUDED.qty RETURNING id",
+            wid, owner, ym, qty,
+        )
+        return {"clientUid": uid, "serverId": row_id}
+    if target == "product":
+        row_id = await conn.fetchval(
+            "INSERT INTO product_openings (workspace_id, product_id, year_month, qty) VALUES ($1,$2,$3,$4) "
+            "ON CONFLICT (workspace_id, product_id, year_month) DO UPDATE SET qty = EXCLUDED.qty RETURNING id",
+            wid, owner, ym, int(qty),
+        )
+        return {"clientUid": uid, "serverId": row_id}
+    place_id = await conn.fetchval(
+        "SELECT id FROM sequence_places WHERE workspace_id = $1 AND name = $2", wid, str(item.get("placeName") or "").strip()
+    )
+    if place_id is None:
+        return {"clientUid": uid, "code": "NOT_FOUND", "message": "서열장이 없습니다"}
+    if int(qty) == 0:
+        await conn.execute(
+            "DELETE FROM sequence_place_openings "
+            "WHERE workspace_id = $1 AND place_id = $2 AND product_id = $3 AND year_month = $4",
+            wid, place_id, owner, ym,
+        )
+        return {"clientUid": uid, "serverId": 0}
+    row_id = await conn.fetchval(
+        "INSERT INTO sequence_place_openings (workspace_id, place_id, product_id, year_month, qty) VALUES ($1,$2,$3,$4,$5) "
+        "ON CONFLICT (workspace_id, place_id, product_id, year_month) DO UPDATE SET qty = EXCLUDED.qty RETURNING id",
+        wid, place_id, owner, ym, int(qty),
+    )
+    return {"clientUid": uid, "serverId": row_id}
 
 
 async def _accept_place_limit(conn, user, item) -> dict[str, Any]:
